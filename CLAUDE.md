@@ -75,6 +75,16 @@ paths, checks run, options weighed.
   takes. Safety outranks brevity.
 - **Real ambiguity gets one clarifying question**, not a guess.
 
+## Fix tickets
+
+**Rule: reproduce the bug first, then find the root cause, then fix.** Applies
+to every issue or PR that fixes a defect.
+
+1. **Reproduce** on unfixed code: a failing test or a request that shows the
+   wrong behaviour. If it does not reproduce, stop and say so.
+2. **Root cause**: name the line and the reason, not the symptom.
+3. **Fix**, and show the reproduction now passes.
+
 ## Multi-tenancy
 
 Every repository function takes `orgId` as its first argument, and filters by

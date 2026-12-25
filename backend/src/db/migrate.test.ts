@@ -8,6 +8,7 @@ import { getTableConfig, PgTable } from "drizzle-orm/pg-core"
 import { generateDrizzleJson, generateMigration } from "drizzle-kit/api"
 import { Client } from "pg"
 import { afterAll, describe, expect, it } from "vitest"
+import { BOOT_LOCK_KEY } from "./bootLock"
 import { MIGRATIONS_FOLDER, runMigrations } from "./migrate"
 import * as schema from "./schema"
 
@@ -200,9 +201,9 @@ describe("runMigrations", { timeout: 60_000 }, () => {
     expect(await publicTables(url)).toEqual(declaredTables)
   })
 
-  // Before the shared boot lock this failed most runs: two CREATE EXTENSION
-  // IF NOT EXISTS collide on pg_extension's unique index, and two grant
-  // scripts fail with "tuple concurrently updated".
+  // Smoke test for the whole chain. The compiled chain failed 5 of 6 such
+  // starts before the shared boot lock; under ts-node the two processes
+  // rarely overlap, so the next test is the one that pins the lock.
   it("lets two whole boot chains start at the same time on an empty database", async () => {
     const url = await freshDatabase({ extensions: false })
 
@@ -213,6 +214,42 @@ describe("runMigrations", { timeout: 60_000 }, () => {
     expect(await recordedMigrations(url)).toBe(1)
     expect(await publicTables(url)).toEqual(declaredTables)
   })
+
+  // Two CREATE EXTENSION IF NOT EXISTS collide on pg_extension's unique index
+  // and two grant scripts fail with "tuple concurrently updated", so no step
+  // may run beside a copy of itself. Holding the lock here and watching the
+  // step queue behind it proves that without depending on timing.
+  it.each(["extensions", "migrate", "roles", "rls"] as const)(
+    "%s waits for the boot lock, then exits 0",
+    async (step) => {
+      const url = await freshDatabase({ extensions: false })
+      expect((await runBootChain(url)).code).toBe(0)
+
+      await withClient(url, async (holder) => {
+        await holder.query("select pg_advisory_lock($1)", [BOOT_LOCK_KEY])
+        const running = runStep(step, url)
+        let finished = false
+        void running.then(() => (finished = true))
+
+        // pg_locks is cluster-wide; advisory locks are per database.
+        const waiting = async () =>
+          (
+            await holder.query(
+              `select count(*)::int as n from pg_locks
+               where locktype = 'advisory' and not granted
+                 and database = (select oid from pg_database where datname = current_database())`
+            )
+          ).rows[0].n
+        while (!finished && (await waiting()) === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+
+        expect(finished, `${step} ran without taking the boot lock`).toBe(false)
+        await holder.query("select pg_advisory_unlock($1)", [BOOT_LOCK_KEY])
+        expect((await running).code).toBe(0)
+      })
+    }
+  )
 
   // Without pgcrypto the baseline fails partway down, at the first id
   // DEFAULT, after the enum types before it have already been created.

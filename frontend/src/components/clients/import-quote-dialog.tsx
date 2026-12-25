@@ -33,6 +33,7 @@ import { useToast } from '@/components/ui/toast'
 import { DEFAULT_BI_LIMIT, DEFAULT_PD_LIMIT } from '@/lib/coverage-options'
 import { formatNameLastFirst } from '@/lib/person-name'
 import { formatPhone } from '@/lib/phone'
+import { VIN_STANDARD_YEAR } from '@/lib/vin'
 import {
   parseIntegrationFile,
   IntegrationFileParseError,
@@ -166,6 +167,7 @@ function buildPolicyInitialValues(
     },
     vehicles: parsed.vehicles.map((vehicle) => ({
       vin: vehicle.vin,
+      pre1981: /^\d{4}$/.test(vehicle.year) && Number(vehicle.year) < VIN_STANDARD_YEAR,
       make: vehicle.make,
       model: vehicle.model,
       year: vehicle.year,

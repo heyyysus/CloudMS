@@ -66,7 +66,11 @@ export default defineConfig({
         browser: {
           enabled: true,
           headless: true,
-          provider: playwright({}),
+          // Set CHROMIUM_PATH to use a pre-installed Chromium when its build differs
+          // from the one Playwright expects. Unset, Playwright uses its own build.
+          provider: playwright({
+            launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
+          }),
           instances: [{
             browser: 'chromium'
           }]

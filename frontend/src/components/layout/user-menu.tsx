@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { ImageUp, LogOut } from 'lucide-react'
+import { Building2, ImageUp, LogOut } from 'lucide-react'
 import { NavLink } from 'react-router'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import {
@@ -45,6 +45,13 @@ export function UserMenu({ user, role, onUploadPhoto }: UserMenuProps) {
         {onUploadPhoto && (
           <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
             <ImageUp /> Change photo
+          </DropdownMenuItem>
+        )}
+        {user.isPlatformOwner && (
+          <DropdownMenuItem asChild>
+            <NavLink to="/platform">
+              <Building2 /> Organizations
+            </NavLink>
           </DropdownMenuItem>
         )}
         <DropdownMenuItem asChild>

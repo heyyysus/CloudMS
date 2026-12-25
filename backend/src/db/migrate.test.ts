@@ -76,14 +76,16 @@ async function recordedMigrations(url: string): Promise<number> {
 // One boot-chain step: the file itself, run as its own process, so the exit
 // code is the one `&&` in the Dockerfile CMD acts on.
 function runStep(
-  step: "extensions" | "migrate" | "roles" | "rls",
+  step: "extensions" | "migrate" | "roles" | "rls" | "seed",
   url: string
 ): Promise<{ code: number; output: string }> {
+  const appUrl = new URL(process.env.DATABASE_URL!)
+  appUrl.pathname = new URL(url).pathname
   return new Promise((resolve) => {
     execFile(
       process.execPath,
       ["-r", "ts-node/register/transpile-only", path.resolve(__dirname, `${step}.ts`)],
-      { env: { ...process.env, DATABASE_ADMIN_URL: url } },
+      { env: { ...process.env, DATABASE_ADMIN_URL: url, DATABASE_URL: appUrl.toString() } },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1
         resolve({ code, output: stdout + stderr })
@@ -281,6 +283,40 @@ describe("runMigrations", { timeout: 60_000 }, () => {
 
     const rows = await withClient(url, (client) => client.query("select id from carriers"))
     expect(rows.rows).toEqual([{ id: 1 }])
+  })
+})
+
+// Lives here for the throwaway database: the seed wipes every table, so it can
+// never run against the shared one.
+describe("db:seed", { timeout: 60_000 }, () => {
+  // The seed goes through repository functions, which see no rows under
+  // row-level security unless each call runs in its org's scope. Policies
+  // then throw; notes, invoices and payments are skipped without an error.
+  it("seeds policies and financials with row-level security on", async () => {
+    const url = await freshDatabase({ extensions: false })
+    expect((await runBootChain(url)).code).toBe(0)
+
+    const result = await runStep("seed", url)
+    expect(result.code, result.output).toBe(0)
+
+    await withClient(url, async (client) => {
+      const perOrg = await client.query(
+        `select o.slug, count(p.id)::int as n from organizations o
+         left join auto_policies p on p.org_id = o.id group by 1 order by 1`
+      )
+      expect(perOrg.rows).toEqual([
+        { slug: "default-org", n: 300 },
+        { slug: "second-org", n: 2 },
+      ])
+      // Backdated rows, not just any: the backdating runs on the admin
+      // connection, so it only lands if the row was committed first.
+      for (const table of ["auto_policies", "policy_logs", "invoices", "payments", "receipts"]) {
+        const old = await client.query(
+          `select count(*)::int as n from ${table} where created_at < now() - interval '1 day'`
+        )
+        expect(old.rows[0].n, table).toBeGreaterThan(0)
+      }
+    })
   })
 })
 

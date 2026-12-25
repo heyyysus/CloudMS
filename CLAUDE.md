@@ -204,6 +204,15 @@ authenticated user and does fire the workflows.
 - `agent-pr-review.yml` also skips `[bot]` actors on purpose, so a bot push
   would not retrigger review even if it did emit events.
 
+### When an agent may push and open a PR
+
+**Rule: being told to implement a feature or fix an issue is permission to
+commit, push and open the PR for it.** No separate ask is needed.
+
+- Commit and push as progress is made on an approved fix or feature.
+- Open the PR when the work is ready for review.
+- Merging still takes its own ask.
+
 ### No attribution in commits or PRs
 
 Commits and pull requests are the repository's own history, not a byline.

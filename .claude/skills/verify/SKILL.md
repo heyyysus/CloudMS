@@ -19,7 +19,7 @@ description: Build, run, and drive CloudMS (backend Express + frontend Vite) to 
 Login is Google-only; there is no password flow to script. Re-seeding deletes all sessions.
 
 - **Non-visual driving** (curl against the API, Playwright against Storybook stories — those don't need auth at all) — mint a session yourself; see "Mint a session".
-- **Visual testing of the live app in a real browser** — hand off to the user; see "Manual visual testing". Do not use a minted token to drive the live app's browser UI yourself.
+- **Visual testing of the live app in a real browser** — hand off to the user; see "Manual visual testing". Do not use a minted token to drive the live app's browser UI yourself. Exception: the before/after screenshots `CLAUDE.md` requires for a UI change. Take those yourself with a minted token.
 
 ### Mint a session
 Write this to `backend/src/scripts/mint-session.ts` (ts-node scripts must live inside `backend/`, see Gotchas), then from `backend/` run `npx ts-node src/scripts/mint-session.ts [email]`. Omit the email to grab the first user row. Prints the raw token to stdout and nothing else. Mirrors `makeSessionCookie` in `src/routes/testHelpers.ts` — same primitives, runnable outside vitest.

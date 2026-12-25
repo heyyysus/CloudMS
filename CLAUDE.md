@@ -98,6 +98,9 @@ signed-in session, not `vitest`. Passing CI does not replace it.
 
 - Say in the PR what was run and what came back, for both sides.
 - If the base does not show the bug, stop and say so.
+- **A UI change also needs screenshots**, taken by the agent from the live app:
+  base and head, each in light and dark mode. Show all four to the user in the
+  session. Do not commit the image files.
 - Docs-only and pipeline-only changes are exempt.
 - The `verify` and `test-agent` skills cover how to boot and sign in.
 

@@ -28,6 +28,7 @@ export default defineConfig({
       'zod',
       '@tanstack/react-query',
       'cmdk',
+      'recharts',
     ],
   },
   server: {

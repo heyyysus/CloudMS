@@ -216,7 +216,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          (cd backend && npm ci --legacy-peer-deps && npm run db:push && npm run db:bootstrap)
+          (cd backend && npm ci --legacy-peer-deps && npm run db:migrate && npm run db:bootstrap)
           (cd frontend && npm ci)
 
       - name: Build prompt

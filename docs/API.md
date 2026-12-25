@@ -36,12 +36,15 @@ depth — this doc assumes that context and focuses on the resource routes.
   of these tables hold secrets, unlike `users`/`sessions`, so no field
   whitelisting is needed.
 - **Errors**: `{ "error": string }`. Status codes:
-  - `400` — request body/query failed validation (Zod)
+  - `400` — request body/query failed validation (Zod), or the body is not
+    valid JSON (`{ "error": "Malformed JSON body" }`)
   - `401` — no/invalid/expired session
   - `403` — authenticated but wrong role
   - `404` — no row with that id
   - `409` — a Postgres constraint would be violated (duplicate unique value,
     or a foreign key still referencing the row being deleted)
+  - `413` / `415` — body too large, or in a charset or encoding the body
+    parser cannot read
   - `500` — unexpected error (logged server-side, no detail leaked to the client)
 - **Row ids**: every id and foreign key, in every route's params/body/
   response, is an opaque 22-character base64url string
@@ -65,7 +68,7 @@ mechanics. What a frontend integration needs to know:
   request will 401.
 - There is no refresh-token flow; a session lasts 7 days and a fresh login
   is required after that (or after 401).
-- All three routes below use `requireSession` (authenticated, but no active
+- Every route below uses `requireSession` (authenticated, but no active
   org required), not `requireAuth` — they have to work for a session that
   isn't bound to an org yet. Every other route in this doc requires
   `requireAuth`.
@@ -76,6 +79,14 @@ mechanics. What a frontend integration needs to know:
 | GET | `/auth/me` | current `{ user, org, memberships }` for the session. `user.role` and `org` are `null` when the session has no org bound. |
 | POST | `/auth/org` | body `{ orgId }`. Re-binds the session to an org the caller has an active membership in; `403 Not a member of that organization` otherwise. Returns the same shape as the two above. This is how a multi-membership user (or one switching orgs) picks/changes which org their session is bound to. |
 | POST | `/auth/logout` | clears the cookie and deletes the session row. |
+| GET | `/auth/avatar` | `302` to the caller's profile picture: a short-lived signed R2 URL for an uploaded one, else the picture Google reported at sign-in. `404` when there is neither. Meant as an `<img src>`; the cookie authorizes it. |
+| PUT | `/auth/avatar` | body is the raw image bytes with an `image/*` `Content-Type`; JPEG, PNG, WebP or GIF, sniffed from the bytes, max 2 MB (`413`). Stored in the attachments bucket under `avatars/<userId>/`, replacing any previous upload. Returns the same `{ user, org, memberships }` shape as the routes above. `503` when R2 is not configured. |
+
+`user.avatarVersion` is `null` when the user has no picture, otherwise an
+opaque token that changes whenever the picture does - append it to the
+`/auth/avatar` URL as a query string so the browser never shows a stale one.
+Google's picture is recorded at every sign-in until the user uploads their
+own; after that the upload wins and sign-in never touches it again.
 
 `POST /auth/google` and `POST /auth/org` both return, and `GET /auth/me`
 always returns:
@@ -280,10 +291,24 @@ Body fields: `clientId`, `carrierId`, `policyNumber` (unique),
 (all optional), `effectiveDate`, `expirationDate` (`YYYY-MM-DD`), `status`
 (optional; `pending`/`active`/`cancelled`/`expired`, default `pending`).
 
+**Date order:** `expirationDate` must be after `effectiveDate`, or the request
+is a `400` (`"Expiration date must be after the effective date"`).
+
+- **POST** always checks it.
+- **PATCH checks it only when the request changes a date.** A date that is
+  omitted, or sent with its stored value, is not a change. So a policy already
+  stored with inverted or equal dates still accepts a PATCH of `status`, its
+  vehicles, or anything else, and is only held to the rule once one of its
+  dates moves.
+- When a PATCH changes one date, it is compared with the stored other one. The
+  policy row is locked for that comparison, so two concurrent single-date
+  PATCHes cannot each pass against a date the other is replacing.
+
 Both POST and PATCH additionally accept:
 
 - `vehicles` (optional array): vehicle objects as in the [Vehicles](#vehicles)
-  body fields, minus `policyId` (injected server-side).
+  body fields, minus `policyId` (injected server-side). Each may carry
+  `pre1981`; the [VIN rules](#vin-rules) apply to each.
 - `drivers` (optional array): each entry is either
   `{ "kind": "existing", "personId": string, "dlNumber"?: string, "rating"?: "rated"|"excluded", "sr22"?: boolean }`
   — reusing that person's `drivers` row if one already exists (in which case
@@ -303,6 +328,10 @@ link — the underlying `drivers`/`persons` rows are never deleted, since a
 person may be a client, an insured, or linked to another policy. The parent
 field update and both child replacements happen inside one transaction, so a
 validation failure (e.g. an unknown `personId`) rolls back the whole PATCH.
+
+Replace-all sends no vehicle ids, so an incoming vehicle is matched to a
+stored one **by VIN**: a VIN already on the policy counts as unchanged (see
+[VIN rules](#vin-rules)), any other VIN is new.
 
 Example response (`GET /policies/:id`, `POST /policies`, and
 `PATCH /policies/:id` all return this same detail shape):
@@ -353,11 +382,48 @@ below.
 | PATCH | `/vehicles/:id` | any | partial |
 | DELETE | `/vehicles/:id` | any (no admin restriction) | |
 
-Body fields: `policyId`, `vin` (unique, 17 chars), `make`, `model`, `year`,
+Body fields: `policyId`, `vin` (unique per policy; see
+[VIN rules](#vin-rules)), `pre1981` (optional boolean, request-only), `make`,
+`model`, `year`,
 `garagingZip`, plus ten optional coverage limit strings: `coverageBi`,
 `coveragePd`, `coverageUmbi`, `coverageUmpd`, `coverageCdw`,
 `coverageMedpay`, `coverageColl`, `coverageComp`,
 `coverageRentalReimbursement`, `coverageTowing`.
+
+### VIN rules
+
+The same rules apply to `POST /vehicles`, `PATCH /vehicles/:id`, and nested
+`vehicles` on `POST /policies` and `PATCH /policies/:id`. A stored VIN is
+always trimmed and upcased.
+
+| `pre1981` | Accepted `vin` | Also required |
+|---|---|---|
+| omitted or `false` | exactly 17 characters, `A-Z`/`0-9` excluding `I`, `O`, `Q` (the `/vin-decode` rule) | |
+| `true` | 1 to 17 characters, `A-Z`/`0-9` (`I`, `O`, `Q` allowed) | `year` before 1981 |
+
+`pre1981` is the form's "This is a pre-1981 vehicle" checkbox: VINs were not
+standardised to 17 characters before model year 1981. It is **not stored and
+never returned** — it only selects the rule for this request. `pre1981: true`
+with a `year` of 1981 or later is a `400` whatever the VIN, so the flag cannot
+admit a short VIN on a modern vehicle. On `PATCH /vehicles/:id` the stored
+`year` is used when the request sends none.
+
+**The VIN is checked only when the request sets or changes it.** Rows written
+before these rules existed may hold a short or empty VIN, and they stay
+editable:
+
+- `PATCH /vehicles/:id` without `vin`, `year` or `pre1981` never checks the
+  VIN.
+- A `vin` equal to the stored one (ignoring case and surrounding spaces) is
+  unchanged: it is accepted and kept as stored, even if the rules above would
+  reject it. On `PATCH /policies/:id` "the stored one" is any vehicle already
+  on that policy with that VIN.
+- One exception: a vehicle whose stored `year` is before 1981 cannot move to
+  1981 or later while keeping a VIN that is not a standard 17-character one.
+
+Errors are `400`: `"A VIN is 17 characters"`, `"Invalid VIN"`,
+`"A pre-1981 VIN is 1 to 17 letters and digits"`,
+`"Only a vehicle with a model year before 1981 can be marked pre-1981"`.
 
 ## Policy Logs
 
@@ -628,6 +694,11 @@ inside a receipt, or `items[].amount` inside an invoice) are canonical decimals
 and **may drop trailing zeros** (`"300"` == `"300.00"`); parse before comparing.
 Top-level computed fields (`total`, `amountPaid`, `amountApplied`, `changeGiven`,
 `amountDueAfter`, trust `balance`) always carry two decimals.
+
+Amounts sent in a body (`items[].amount`, payment `amount`) may be a JSON
+number or a decimal string. They must be positive, whole cents (at most two
+decimals: `0.004` and `"10.005"` are `400`), and at most `9999999999.99`, the
+column maximum; an invoice's items must also sum to no more than that.
 
 ### Invoices
 

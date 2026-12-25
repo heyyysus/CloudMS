@@ -96,14 +96,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
-      # Runs the same push + role grants + bootstrap as the production
-      # container's CMD (dist/db/roles.js, dist/db/bootstrap.js), so the suite
-      # runs against the same baseline and as the app role like production.
+      # Runs the same migrations + role grants + RLS + bootstrap as the
+      # production container's CMD (dist/db/migrate.js, roles.js, rls.js,
+      # bootstrap.js), so the suite runs against the same schema and as the
+      # app role like production. The suite itself holds the drift guard:
+      # src/db/migrate.test.ts fails when schema.ts has a change with no
+      # migration in backend/drizzle.
       # Since #162 bootstrap seeds only the automation user and
       # PLATFORM_OWNER_EMAIL (unset here, so that half no-ops) - no default
       # org, no admin user, and no welcome template: TestContext.org() seeds
       # each test org's own.
-      - run: npm run db:push
+      - run: npm run db:migrate
       - run: npm run db:bootstrap
       # Coverage is report-only (no thresholds in vitest.config.ts): it tracks
       # the metric without gating the build.
@@ -165,5 +168,13 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # Longer than start.sh's own wait for the app, so a failed boot ends
+          # with the container logs it prints rather than a bare SSH timeout.
+          command_timeout: 15m
+          # Pull here rather than leaving it to start.sh: the script pulls the
+          # very file it is running, so any change to it would otherwise sit
+          # unused for one deploy - including changes to how a failure reports.
           script: |
-            bash ${{ secrets.DEPLOY_PATH }}/scripts/start.sh
+            cd ${{ secrets.DEPLOY_PATH }}
+            git pull origin main
+            bash scripts/start.sh

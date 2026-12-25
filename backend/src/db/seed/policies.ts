@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm"
 import { createAutoPolicyWithDetails } from "../../repositories/autoPolicies"
 import type { Carrier, PolicyStatus } from "../../types"
-import { adminDb as db } from "../index"
+import { adminDb as db, runInOrg } from "../index"
 import { autoPolicies } from "../schema"
 import type { Household } from "./households"
 import { addDays, chunk, faker, toDateString } from "./rng"
@@ -142,7 +142,11 @@ export async function seedPolicies(
           Math.min(household.driverPersonIds.length, faker.number.int({ min: 1, max: 3 }))
         )
 
-        const detail = await createAutoPolicyWithDetails(orgId, {
+        // Repository functions run as the app role, so outside runInOrg
+        // row-level security hides every row from them. Wraps only this call:
+        // the adminDb update below is on another connection and needs the
+        // policy committed.
+        const input = {
           clientId: household.client.id,
           carrierId: carrier.id,
           policyNumber: `${policyNumberPrefix}-${String(n).padStart(6, "0")}`,
@@ -159,7 +163,8 @@ export async function seedPolicies(
           status,
           vehicles: Array.from({ length: vehicleCount }, () => buildVehicle(household.zip)),
           drivers: driverPersonIds.map((personId) => ({ kind: "existing" as const, personId })),
-        })
+        }
+        const detail = await runInOrg(orgId, () => createAutoPolicyWithDetails(orgId, input))
 
         const createdAtDate = effectiveDate < now ? effectiveDate : now
         await db

@@ -57,6 +57,18 @@ const ENTRIES: Entry[] = [
     kind: "exempt",
     reason: "pre-org by design: the org picker itself",
   },
+  {
+    method: "get",
+    path: "/auth/avatar",
+    kind: "exempt",
+    reason: "pre-org: the caller's own picture, a users row with no org column",
+  },
+  {
+    method: "put",
+    path: "/auth/avatar",
+    kind: "exempt",
+    reason: "pre-org: writes only the caller's own users row",
+  },
   { method: "get", path: "/persons", kind: "list" },
   { method: "get", path: "/persons/:id", kind: "detail" },
   {
@@ -513,7 +525,7 @@ describe("cross-tenant isolation", () => {
     const orgAPolicy = await ctx.policy()
     const vehicleRes = await request(app).post("/vehicles").set("Cookie", cookieA).send({
       policyId: b.policy.id,
-      vin: "XTVIN0000000001",
+      vin: "XTVN0000000000001",
       make: "Honda",
       model: "Civic",
       year: 2021,

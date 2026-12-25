@@ -1,10 +1,10 @@
 import { and, eq, isNull } from "drizzle-orm"
 import { centsToAmount, toCents } from "../../money"
-import { createInvoiceWithDetails } from "../../repositories/invoices"
+import { createInvoiceWithDetails, type CreateInvoiceInput } from "../../repositories/invoices"
 import { recordPayment } from "../../repositories/payments"
 import { createPolicyLog } from "../../repositories/policyLogs"
 import type { User } from "../../types"
-import { adminDb as db } from "../index"
+import { adminDb as db, runInOrg } from "../index"
 import { invoiceItems, invoices, payments, policyLogs, receipts, trustLedger } from "../schema"
 import type { SeededPolicy } from "./policies"
 import { addDays, chunk, faker } from "./rng"
@@ -22,6 +22,11 @@ const NOTE_TEMPLATES = [
 
 const PAYMENT_METHODS = ["cash", "check", "credit_card", "debit_card"] as const
 
+// Each repository call below gets its own runInOrg: without it row-level
+// security hides the policy and the call reports "not found", which would seed
+// no financials and raise no error. One scope per call, because the adminDb
+// backdating that follows is on another connection and needs the rows committed.
+
 function randomStaffId(staff: User[]): string {
   return faker.helpers.arrayElement(staff).id
 }
@@ -36,11 +41,12 @@ async function addNote(
   staff: User[],
   date: Date
 ): Promise<void> {
-  const log = await createPolicyLog(orgId, {
+  const input = {
     policyId: policy.id,
     authorId: randomStaffId(staff),
     body: faker.helpers.arrayElement(NOTE_TEMPLATES),
-  })
+  }
+  const log = await runInOrg(orgId, () => createPolicyLog(orgId, input))
   if (log) await backdateLog(log.id, date)
 }
 
@@ -60,14 +66,15 @@ async function createInvoiceAt(
   sweepType: "new_business_sweep" | "installment_payment_sweep",
   feeType: "new_business_fee" | "installment_payment_fee"
 ): Promise<{ id: string; total: string } | null> {
-  const result = await createInvoiceWithDetails(orgId, {
+  const input: CreateInvoiceInput = {
     policyId: policy.id,
     createdBy: randomStaffId(staff),
     items: [
       { category: "sweep", type: sweepType, amount: premiumSweepAmount() },
       { category: "agency", type: feeType, amount: agencyFeeAmount() },
     ],
-  })
+  }
+  const result = await runInOrg(orgId, () => createInvoiceWithDetails(orgId, input))
   if (!result) return null
 
   await db
@@ -90,12 +97,13 @@ async function recordPaymentAt(
   date: Date,
   amount: string
 ): Promise<boolean> {
-  const result = await recordPayment(orgId, {
+  const input = {
     invoiceId,
     method: faker.helpers.arrayElement(PAYMENT_METHODS),
     amount,
     createdBy: randomStaffId(staff),
-  })
+  }
+  const result = await runInOrg(orgId, () => recordPayment(orgId, input))
   if (result.status !== "ok") return false
   const { receiptId, logId } = result
 

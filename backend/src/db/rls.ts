@@ -13,7 +13,7 @@ import { adminDb } from "./pools"
 // restores today's behavior.
 //
 // Every statement here is idempotent, so this is safe to run after every
-// db:push, including the first one.
+// db:migrate, including the first one.
 
 // The 21 tenant tables, listed literally rather than discovered by
 // reflection so adding a table is a visible edit here, not something that

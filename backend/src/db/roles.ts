@@ -3,12 +3,12 @@ import { sql } from "drizzle-orm"
 import { adminDb } from "./index"
 
 // Grants the non-superuser `app` role least-privilege access to the schema
-// `drizzle-kit push` just applied. Runs on adminDb (DATABASE_ADMIN_URL): default
+// migrate.ts just applied. Runs on adminDb (DATABASE_ADMIN_URL): default
 // privileges attach to the granting role, so this must run as the same owner
-// role push runs as. See docs/multitenancy.md's row-level-security step, which
+// role the migrations run as. See docs/multitenancy.md's row-level-security step, which
 // this role split prepares for ahead of time.
 //
-// Idempotent: safe to run after every push, including the first one.
+// Idempotent: safe to run after every migrate, including the first one.
 async function main() {
   const password = process.env.APP_DB_PASSWORD ?? "password"
 

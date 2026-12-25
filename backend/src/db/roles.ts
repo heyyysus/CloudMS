@@ -1,5 +1,6 @@
 import "dotenv/config"
 import { sql } from "drizzle-orm"
+import { takeBootLock } from "./bootLock"
 import { adminDb } from "./index"
 
 // Grants the non-superuser `app` role least-privilege access to the schema
@@ -22,6 +23,7 @@ async function main() {
   // GUC set here is still visible to the statements below (a pool can hand
   // out a different connection per query otherwise).
   await adminDb.transaction(async (tx) => {
+    await takeBootLock(tx)
     await tx.execute(sql`SELECT set_config('cloudms.app_db_password', ${password}, true)`)
 
     await tx.execute(sql`

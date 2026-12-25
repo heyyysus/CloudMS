@@ -3,6 +3,7 @@ import path from "node:path"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { migrate } from "drizzle-orm/node-postgres/migrator"
 import { Client } from "pg"
+import { BOOT_LOCK_KEY } from "./bootLock"
 
 // Applies the checked-in migrations in backend/drizzle (see Dockerfile CMD and
 // package.json's db:migrate). The SQL was written by `npm run db:generate` and
@@ -16,10 +17,6 @@ import { Client } from "pg"
 // The same relative path from src/db (ts-node) and from dist/db (the image,
 // where the Dockerfile copies the folder to /app/drizzle).
 export const MIGRATIONS_FOLDER = path.resolve(__dirname, "../../drizzle")
-
-// Arbitrary. Advisory locks are per database, so this only has to differ from
-// the app's other keys (the reminder planner's, in jobs/planner.ts).
-const MIGRATE_LOCK_KEY = 1810000001
 
 async function appliedCount(client: Client): Promise<number> {
   const table = await client.query("select to_regclass('drizzle.__drizzle_migrations') as name")
@@ -59,12 +56,10 @@ export async function runMigrations(
     // would both run the same SQL and one would fail. The lock makes the
     // second wait, then find nothing left to apply. Closing the connection
     // releases it, including when this process is killed mid-migration.
-    const attempt = await client.query("select pg_try_advisory_lock($1) as locked", [
-      MIGRATE_LOCK_KEY,
-    ])
+    const attempt = await client.query("select pg_try_advisory_lock($1) as locked", [BOOT_LOCK_KEY])
     if (!attempt.rows[0].locked) {
       console.log("Another process is migrating this database; waiting for it")
-      await client.query("select pg_advisory_lock($1)", [MIGRATE_LOCK_KEY])
+      await client.query("select pg_advisory_lock($1)", [BOOT_LOCK_KEY])
     }
 
     const before = await appliedCount(client)

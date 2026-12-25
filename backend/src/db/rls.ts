@@ -1,5 +1,6 @@
 import "dotenv/config"
 import { sql } from "drizzle-orm"
+import { takeBootLock } from "./bootLock"
 import { adminDb } from "./pools"
 
 // Isolation layer 2 (docs/multitenancy.md): even a repository call that
@@ -96,6 +97,7 @@ async function assertTableListComplete(
 
 async function main() {
   await adminDb.transaction(async (tx) => {
+    await takeBootLock(tx)
     await assertTableListComplete(tx)
     for (const table of TENANT_TABLES) {
       await applyTenantTablePolicy(tx, table)

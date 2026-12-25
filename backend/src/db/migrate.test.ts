@@ -72,13 +72,16 @@ async function recordedMigrations(url: string): Promise<number> {
   })
 }
 
-// The boot chain's own step: the same file, run as its own process, so the
-// exit code is the one `&&` in the Dockerfile CMD acts on.
-function runCli(url: string): Promise<{ code: number; output: string }> {
+// One boot-chain step: the file itself, run as its own process, so the exit
+// code is the one `&&` in the Dockerfile CMD acts on.
+function runStep(
+  step: "extensions" | "migrate" | "roles" | "rls",
+  url: string
+): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
-      ["-r", "ts-node/register/transpile-only", path.resolve(__dirname, "migrate.ts")],
+      ["-r", "ts-node/register/transpile-only", path.resolve(__dirname, `${step}.ts`)],
       { env: { ...process.env, DATABASE_ADMIN_URL: url } },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1
@@ -86,6 +89,20 @@ function runCli(url: string): Promise<{ code: number; output: string }> {
       }
     )
   })
+}
+
+const runCli = (url: string) => runStep("migrate", url)
+
+// The schema half of the Dockerfile CMD, stopping at the first failure the
+// way `&&` does.
+async function runBootChain(url: string): Promise<{ code: number; output: string }> {
+  let output = ""
+  for (const step of ["extensions", "migrate", "roles", "rls"] as const) {
+    const result = await runStep(step, url)
+    output += result.output
+    if (result.code !== 0) return { code: result.code, output }
+  }
+  return { code: 0, output }
 }
 
 const declaredTables = Object.values(schema)
@@ -179,6 +196,20 @@ describe("runMigrations", { timeout: 60_000 }, () => {
     ])
 
     expect(results.map((result) => result.applied).sort()).toEqual([0, 1])
+    expect(await recordedMigrations(url)).toBe(1)
+    expect(await publicTables(url)).toEqual(declaredTables)
+  })
+
+  // Before the shared boot lock this failed most runs: two CREATE EXTENSION
+  // IF NOT EXISTS collide on pg_extension's unique index, and two grant
+  // scripts fail with "tuple concurrently updated".
+  it("lets two whole boot chains start at the same time on an empty database", async () => {
+    const url = await freshDatabase({ extensions: false })
+
+    const results = await Promise.all([runBootChain(url), runBootChain(url)])
+
+    expect(results.map((result) => result.output).join("\n")).not.toMatch(/error/i)
+    expect(results.map((result) => result.code)).toEqual([0, 0])
     expect(await recordedMigrations(url)).toBe(1)
     expect(await publicTables(url)).toEqual(declaredTables)
   })

@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm"
 import { db } from "../db"
 import { autoPolicies, vehicles } from "../db/schema"
+import { resolveVin } from "../policyRules"
 import type { NewVehicle, Vehicle } from "../types"
 import { CrossOrgReferenceError } from "./errors"
 
@@ -42,10 +43,18 @@ export async function createVehicle(
   })
 }
 
+// A vehicle update the VIN rules refuse; the route surfaces it as a 400.
+export class VehicleWriteError extends Error {}
+
+export interface UpdateVehicleInput extends Partial<Omit<NewVehicle, "orgId">> {
+  // "This is a pre-1981 vehicle" - a request flag, not a column.
+  pre1981?: boolean
+}
+
 export async function updateVehicle(
   orgId: string,
   id: string,
-  input: Partial<Omit<NewVehicle, "orgId">>
+  { pre1981, ...input }: UpdateVehicleInput
 ): Promise<Vehicle | undefined> {
   return db.transaction(async (tx) => {
     if (input.policyId !== undefined) {
@@ -56,9 +65,31 @@ export async function updateVehicle(
       if (!policy) throw new CrossOrgReferenceError()
     }
 
+    // The VIN rule weighs the request against the stored VIN and year, so the
+    // row is locked until this write commits: otherwise a concurrent PATCH
+    // could change the half this request did not send.
+    const [stored] = await tx
+      .select({ vin: vehicles.vin, year: vehicles.year })
+      .from(vehicles)
+      .where(and(eq(vehicles.id, id), eq(vehicles.orgId, orgId)))
+      .for("update")
+    if (!stored) return undefined
+
+    // Only a request that touches the VIN, the year or the flag is checked; a
+    // stored VIN the rules would reject must not block an unrelated edit.
+    const values = { ...input }
+    if (input.vin !== undefined || input.year !== undefined || pre1981 !== undefined) {
+      const resolved = resolveVin(
+        { vin: input.vin ?? stored.vin, year: input.year ?? stored.year, pre1981 },
+        stored
+      )
+      if ("error" in resolved) throw new VehicleWriteError(resolved.error)
+      if (input.vin !== undefined) values.vin = resolved.vin
+    }
+
     const [row] = await tx
       .update(vehicles)
-      .set({ ...input, updatedAt: new Date() })
+      .set({ ...values, updatedAt: new Date() })
       .where(and(eq(vehicles.id, id), eq(vehicles.orgId, orgId)))
       .returning()
     return row

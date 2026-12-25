@@ -230,6 +230,8 @@ Works only in the `CloudMS` cloud environment, which holds the key in
      --ssh-key-expire-after=1h --quiet --command='sudo docker ps'
    ```
 
+- **The login needs no extra yes.** Step 2 adds a key that expires in one hour.
+  It prints `Updating project ssh metadata... failed` first; that is normal.
 - **`unset` goes in every shell call that uses `gcloud`.** The environment sets
   a placeholder token that hides the key, and requests then fail with 401.
 - **`gcloud compute ssh` deletes expired keys** from the VM's `ssh-keys` list.

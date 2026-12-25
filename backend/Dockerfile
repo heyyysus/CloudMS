@@ -14,7 +14,9 @@ FROM node:krypton AS prod-deps
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --omit=dev
+# Source maps and type declarations are never loaded at runtime.
+RUN npm ci --omit=dev \
+  && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.cts' -o -name '*.d.mts' \) -delete
 
 FROM node:krypton-alpine
 

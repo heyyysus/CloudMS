@@ -3,24 +3,21 @@
 ## Implemented
 
 - `repositories/trustLedger.ts`: `getTrustReportSummary`, `getTrustReportSeries`,
-  `getTrustReportEntries`, plus the shared `asCorrected` predicate and the
-  local-timezone bucketing helpers.
-- `routes/trustReport.ts`: `GET /trust-report/{summary,series,entries}`, admin-only,
-  mounted in `app.ts`.
+  `getTrustReportEntries`.
+- `routes/trustReport.ts`: `GET /trust-report/{summary,series,entries}`, admin-only.
 - `routes/schemas.ts`: `paginationQuery`, `trustRangeQuery`, `trustReportEntriesQuery`.
-- Tests: `routes/trustReport.test.ts` (6 cases) and three new `crossTenant.test.ts`
-  `ENTRIES` rows with cross-org assertions.
-- `docs/API.md`: new "Trust reporting" section under "Trust ledger".
+- `docs/API.md`: "Trust reporting" section.
 
 ## Decisions
 
-- `getTrustReportSummary`/`Series` fetch every as-corrected row for the org (not just
-  the range) and split opening-vs-in-range in JS, since "opening" needs full history
-  anyway and every row falls on exactly one side of `rangeStart`. Fine at this table's
-  current size; revisit if a single org's ledger grows large enough for this to matter.
-- Series buckets are Postgres-formatted local timestamps cast to text (`YYYY-MM-DD
-  HH:MI:SS`), not JS `Date` — letting `pg` parse a bucket back into a `Date` would
-  reinterpret the org-local wall clock through the process's own time zone.
+- **Page shape to copy:** `{ rows, total, limit, offset }`. `total` stays correct
+  when `offset` is past the last page.
+- `rangeStart`, `rangeEnd` and `bucketStart` are org-local `YYYY-MM-DD` text, never
+  a JS `Date`, which would shift them through the process's time zone.
+- `rangeStart` is `null` for `all-time`.
+- `series` includes idle buckets through today, so a chart has no gaps.
+- `summary` and `series` read the org's whole ledger, because the opening balance
+  needs full history. Revisit if one org's ledger grows large.
 
 ## Deviations
 
@@ -28,26 +25,17 @@ None.
 
 ## For the docs stage / reviewer
 
-- The open question in plan.md (`date_trunc('week')` starting Monday) was left as
-  Postgres's default; no test pins the boundary.
-- `getTrustBalanceByClientId` vs. as-corrected equality is pinned by a test with one
-  reversed pair, per the plan's flagged risk.
+- Weeks start on Monday, so the first `last-3-months` bucket can start before
+  `rangeStart`. It counts only entries inside the range.
 
 ## Checks run
 
 | Command | Result |
 |---|---|
-| `npm run typecheck` | pass |
-| `npm run lint` | pass |
-| `npm run format:check` | pass |
-| `npm test` | pass (522/522) |
-| `npm run build` | pass |
-
-Frontend untouched, so no frontend checks run.
+| `npm run typecheck`, `lint`, `format:check`, `build` | pass |
+| `npm test` | pass (582/582) |
+| Live, `main` and head | see the PR |
 
 ## Docs
 
-`docs/API.md`'s "Trust reporting" section (already added in the implementation
-commit) fully covers the three endpoints — no further doc changes needed.
-README, auth/session, and frontend-UI docs are unaffected: backend-only,
-admin-scoped, no new UI or setup steps.
+`docs/API.md` covers all three endpoints. No other doc changes.

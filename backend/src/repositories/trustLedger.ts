@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, notInArray, sql } from "drizzle-orm"
+import { and, count, desc, eq, isNotNull, isNull, notInArray, type SQL, sql } from "drizzle-orm"
 import { db } from "../db"
 import {
   autoPolicies,
@@ -64,7 +64,9 @@ export async function getTrustBalanceByClientId(orgId: string, clientId: string)
 export const TRUST_REPORT_RANGES = ["this-month", "last-3-months", "ytd", "all-time"] as const
 export type TrustReportRange = (typeof TRUST_REPORT_RANGES)[number]
 
-const RANGE_GRANULARITY: Record<TrustReportRange, "day" | "week" | "month"> = {
+export type TrustReportGranularity = "day" | "week" | "month"
+
+const RANGE_GRANULARITY: Record<TrustReportRange, TrustReportGranularity> = {
   "this-month": "day",
   "last-3-months": "week",
   ytd: "month",
@@ -96,16 +98,20 @@ function localCreatedAt() {
   return sql`(${trustLedger.createdAt} at time zone 'UTC' at time zone ${organizations.reminderTimezone})`
 }
 
+function localNow() {
+  return sql`(now() at time zone ${organizations.reminderTimezone})`
+}
+
 // The org-local wall-clock instant a range begins, or null for "all-time"
 // (no lower bound).
 function rangeStart(range: TrustReportRange) {
   switch (range) {
     case "this-month":
-      return sql`date_trunc('month', now() at time zone ${organizations.reminderTimezone})`
+      return sql`date_trunc('month', ${localNow()})`
     case "last-3-months":
-      return sql`(date_trunc('month', now() at time zone ${organizations.reminderTimezone}) - interval '2 months')`
+      return sql`(date_trunc('month', ${localNow()}) - interval '2 months')`
     case "ytd":
-      return sql`date_trunc('year', now() at time zone ${organizations.reminderTimezone})`
+      return sql`date_trunc('year', ${localNow()})`
     case "all-time":
       return null
   }
@@ -125,7 +131,23 @@ function orgJoin(orgId: string) {
   return and(eq(organizations.id, trustLedger.orgId), eq(organizations.id, orgId))
 }
 
+// Calendar dates go out as YYYY-MM-DD text: letting the pg driver parse an
+// org-local wall clock into a JS Date would reinterpret it through the
+// process's own time zone.
+function isoDate(localTimestamp: SQL) {
+  return sql<string>`${localTimestamp}::date::text`
+}
+
+function bucketOf(range: TrustReportRange, localTimestamp: SQL) {
+  return isoDate(sql`date_trunc(${RANGE_GRANULARITY[range]}, ${localTimestamp})`)
+}
+
 export interface TrustReportSummary {
+  // Org-local calendar dates, both inclusive. rangeStart is null for
+  // "all-time", which has no lower bound; rangeEnd is always today.
+  rangeStart: string | null
+  rangeEnd: string
+  granularity: TrustReportGranularity
   openingBalance: string
   totalIn: string
   totalOut: string
@@ -139,6 +161,15 @@ export async function getTrustReportSummary(
   orgId: string,
   range: TrustReportRange
 ): Promise<TrustReportSummary> {
+  const start = rangeStart(range)
+  const [bounds] = await db
+    .select({
+      rangeStart: start === null ? sql<null>`null` : isoDate(start),
+      rangeEnd: isoDate(localNow()),
+    })
+    .from(organizations)
+    .where(eq(organizations.id, orgId))
+
   const rows = await db
     .select({
       direction: trustLedger.direction,
@@ -163,6 +194,8 @@ export async function getTrustReportSummary(
     }
   }
   return {
+    ...bounds,
+    granularity: RANGE_GRANULARITY[range],
     openingBalance: centsToAmount(openingCents),
     totalIn: centsToAmount(inCents),
     totalOut: centsToAmount(outCents),
@@ -171,27 +204,42 @@ export async function getTrustReportSummary(
 }
 
 export interface TrustReportSeriesPoint {
-  bucket: string
-  openingBalance: string
-  totalIn: string
-  totalOut: string
-  closingBalance: string
+  bucketStart: string
+  // Running balance at the end of the bucket.
+  balance: string
+  in: string
+  out: string
 }
 
-// One point per bucket with activity, in order, each one's opening balance
-// carried forward from the previous bucket's closing balance (starting from
-// the range's own opening balance).
+// Buckets are plain calendar dates, so stepping them in UTC never meets a
+// daylight-saving shift.
+function nextBucket(bucketStart: string, granularity: TrustReportGranularity): string {
+  const date = new Date(`${bucketStart}T00:00:00Z`)
+  if (granularity === "month") date.setUTCMonth(date.getUTCMonth() + 1)
+  else date.setUTCDate(date.getUTCDate() + (granularity === "week" ? 7 : 1))
+  return date.toISOString().slice(0, 10)
+}
+
+// One point per bucket from the start of the range through today, idle buckets
+// included, so a chart of it has no gaps. "all-time" starts at the first
+// entry's bucket, and is empty when there are no entries. A week bucket starts
+// on Monday, so the first one can start before the range does; it still counts
+// only entries inside the range.
 export async function getTrustReportSeries(
   orgId: string,
   range: TrustReportRange
 ): Promise<TrustReportSeriesPoint[]> {
-  const granularity = RANGE_GRANULARITY[range]
+  const start = rangeStart(range)
+  const [bounds] = await db
+    .select({
+      first: start === null ? sql<null>`null` : bucketOf(range, start),
+      last: bucketOf(range, localNow()),
+    })
+    .from(organizations)
+    .where(eq(organizations.id, orgId))
   const rows = await db
     .select({
-      // Cast to text: date_trunc returns a bare timestamp, and letting the pg
-      // driver parse that back into a JS Date would reinterpret this org-local
-      // wall clock through the process's own time zone.
-      bucket: sql<string>`(date_trunc(${granularity}, ${localCreatedAt()}))::text`,
+      bucket: bucketOf(range, localCreatedAt()),
       direction: trustLedger.direction,
       amount: trustLedger.amount,
       before: sql<boolean>`${beforeRange(range)}`,
@@ -200,12 +248,12 @@ export async function getTrustReportSeries(
     .innerJoin(organizations, orgJoin(orgId))
     .where(asCorrected(orgId))
 
-  let openingCents = 0
+  let runningCents = 0
   const buckets = new Map<string, { inCents: number; outCents: number }>()
   for (const row of rows) {
     const cents = toCents(row.amount)
     if (row.before) {
-      openingCents += row.direction === "in" ? cents : -cents
+      runningCents += row.direction === "in" ? cents : -cents
       continue
     }
     const bucket = buckets.get(row.bucket) ?? { inCents: 0, outCents: 0 }
@@ -214,19 +262,26 @@ export async function getTrustReportSeries(
     buckets.set(row.bucket, bucket)
   }
 
-  let runningCents = openingCents
-  return [...buckets.keys()].sort().map((bucket) => {
-    const { inCents, outCents } = buckets.get(bucket)!
-    const openingBalance = centsToAmount(runningCents)
+  // ISO dates sort as text.
+  const first = bounds.first ?? [...buckets.keys()].sort()[0]
+  if (first === undefined) return []
+
+  const points: TrustReportSeriesPoint[] = []
+  for (
+    let bucketStart = first;
+    bucketStart <= bounds.last;
+    bucketStart = nextBucket(bucketStart, RANGE_GRANULARITY[range])
+  ) {
+    const { inCents, outCents } = buckets.get(bucketStart) ?? { inCents: 0, outCents: 0 }
     runningCents += inCents - outCents
-    return {
-      bucket,
-      openingBalance,
-      totalIn: centsToAmount(inCents),
-      totalOut: centsToAmount(outCents),
-      closingBalance: centsToAmount(runningCents),
-    }
-  })
+    points.push({
+      bucketStart,
+      balance: centsToAmount(runningCents),
+      in: centsToAmount(inCents),
+      out: centsToAmount(outCents),
+    })
+  }
+  return points
 }
 
 export interface TrustReportEntriesFilter {
@@ -253,8 +308,9 @@ export interface TrustReportEntry {
   itemType: InvoiceItemType | null
 }
 
+// The page shape for paginated endpoints: { rows, total, limit, offset }.
 export interface TrustReportEntriesPage {
-  entries: TrustReportEntry[]
+  rows: TrustReportEntry[]
   total: number
   limit: number
   offset: number
@@ -288,10 +344,6 @@ export async function getTrustReportEntries(
       carrierId: trustLedger.carrierId,
       carrierName: carriers.name,
       itemType: invoiceItems.type,
-      // bigint by default, which node-postgres returns as a string; cast to
-      // int32 so it comes back as a number (a page's row count never
-      // approaches that range).
-      total: sql<number>`(count(*) over ())::int`,
     })
     .from(trustLedger)
     .innerJoin(organizations, orgJoin(orgId))
@@ -311,11 +363,17 @@ export async function getTrustReportEntries(
     .limit(filter.limit)
     .offset(filter.offset)
 
-  const total = rows[0]?.total ?? 0
-  return {
-    entries: rows.map(({ total: _rowTotal, ...entry }) => entry),
-    total,
-    limit: filter.limit,
-    offset: filter.offset,
-  }
+  // Counted separately rather than with count(*) over (), which has no row to
+  // report the total on when the offset is past the last page.
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(trustLedger)
+    .innerJoin(organizations, orgJoin(orgId))
+    .leftJoin(
+      invoiceItems,
+      and(eq(invoiceItems.id, trustLedger.invoiceItemId), eq(invoiceItems.orgId, orgId))
+    )
+    .where(and(...conditions))
+
+  return { rows, total, limit: filter.limit, offset: filter.offset }
 }

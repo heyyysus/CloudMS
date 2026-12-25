@@ -783,9 +783,18 @@ netted.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/trust-report/summary` | admin | `{ openingBalance, totalIn, totalOut, closingBalance }` |
-| GET | `/trust-report/series` | admin | one point per bucket with activity: `{ bucket, openingBalance, totalIn, totalOut, closingBalance }`, each bucket's opening carried forward from the previous one's closing |
-| GET | `/trust-report/entries` | admin | paginated, newest first: `{ entries, total, limit, offset }` |
+| GET | `/trust-report/summary` | admin | `{ rangeStart, rangeEnd, granularity, openingBalance, totalIn, totalOut, closingBalance }` |
+| GET | `/trust-report/series` | admin | one point per bucket, oldest first: `{ bucketStart, balance, in, out }`; `balance` is the running balance at the end of the bucket |
+| GET | `/trust-report/entries` | admin | paginated, newest first: `{ rows, total, limit, offset }` |
+
+`rangeStart`, `rangeEnd` and `bucketStart` are `YYYY-MM-DD` dates in the
+organization's time zone. `rangeEnd` is always today; `rangeStart` is `null`
+for `all-time`. `granularity` is `day`, `week` or `month`.
+
+`series` runs through today and includes buckets with no activity. `all-time`
+starts at the first entry, and is `[]` with no entries. Weeks start on Monday,
+so the first week of `last-3-months` can start before `rangeStart`; it counts
+only entries inside the range.
 
 `openingBalance` is the as-corrected net strictly before the range (`0.00` for
 `all-time`, which has no lower bound); `closingBalance` = opening + in − out.
@@ -795,7 +804,8 @@ optional `entryType`, `itemType` (an invoice item type, e.g.
 `new_business_sweep`), and `carrierId` filters. Each entry adds `clientId`,
 `clientName`, `policyId`, `policyNumber`, `carrierId`/`carrierName` (sweep
 entries only), and `itemType` (null for `payment_received`) to the ledger
-row's own fields.
+row's own fields. `total` counts every match, even when `offset` is past the
+last page.
 
 ## Search
 

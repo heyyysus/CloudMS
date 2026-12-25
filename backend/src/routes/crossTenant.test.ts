@@ -389,7 +389,7 @@ describe("cross-tenant isolation", () => {
     const trustEntries = await request(app)
       .get("/trust-report/entries?range=all-time")
       .set("Cookie", cookieA)
-    expect(trustEntries.body.entries).toEqual([])
+    expect(trustEntries.body.rows).toEqual([])
     expect(trustEntries.body.total).toBe(0)
 
     const search = await request(app)

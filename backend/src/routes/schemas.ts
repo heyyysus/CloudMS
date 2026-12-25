@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { ROW_ID_PATTERN } from "../db/ids"
+import { policyDateOrderError, resolveVin } from "../policyRules"
 import {
   driverRatingEnum,
   invoiceItemCategoryEnum,
@@ -7,6 +8,7 @@ import {
   paymentMethodEnum,
   reminderTriggerEnum,
   scheduledEmailStatusEnum,
+  trustLedgerEntryTypeEnum,
   userRoleEnum,
 } from "../db/schema"
 import {
@@ -17,6 +19,7 @@ import {
   insertPolicyLogSchema,
   insertVehicleSchema,
 } from "../db/validation"
+import { TRUST_REPORT_RANGES } from "../repositories/trustLedger"
 
 // Presigned uploads only accept these three types; enforced both when
 // generating the upload URL (signed as the required Content-Type header) and
@@ -34,16 +37,39 @@ export const idParam = z.string().regex(ROW_ID_PATTERN)
 
 export const searchQuery = z.object({ q: z.string().trim().min(2).max(100) })
 
-// A VIN is exactly 17 characters and never contains I, O, or Q (excluded by the
-// standard so they can't be misread as 1 and 0).
-export const vinDecodeQuery = z.object({
-  vin: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .length(17, "A VIN is 17 characters")
-    .regex(/^[A-HJ-NPR-Z0-9]+$/, "Invalid VIN"),
-})
+// A standard VIN, which is all the decoder takes: exactly 17 characters, never
+// I, O, or Q (excluded by the standard so they can't be misread as 1 and 0).
+const vin = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .length(17, "A VIN is 17 characters")
+  .regex(/^[A-HJ-NPR-Z0-9]+$/, "Invalid VIN")
+
+export const vinDecodeQuery = z.object({ vin })
+
+// Everywhere a vehicle is written. `vin` is only trimmed and capped here
+// because whether it is acceptable depends on `pre1981`, the model year and -
+// on update - the VIN already stored (see resolveVin in policyRules.ts).
+// `pre1981` is the "This is a pre-1981 vehicle" checkbox; it is not a column.
+const vehicleVinFields = {
+  vin: z.string().trim().max(17, "A VIN is 17 characters"),
+  pre1981: z.boolean().optional(),
+}
+
+// Create paths have no stored row to compare against, so the request alone
+// decides: apply the VIN rule here and drop `pre1981` from what is inserted.
+function applyVinRule<T extends { vin: string; year: number; pre1981?: boolean }>(
+  { pre1981, ...vehicle }: T,
+  ctx: z.RefinementCtx
+) {
+  const resolved = resolveVin({ vin: vehicle.vin, year: vehicle.year, pre1981 })
+  if ("error" in resolved) {
+    ctx.addIssue({ code: "custom", path: ["vin"], message: resolved.error })
+    return z.NEVER
+  }
+  return { ...vehicle, vin: resolved.vin }
+}
 
 const omitMeta = { id: true, orgId: true, createdAt: true, updatedAt: true } as const
 
@@ -89,10 +115,13 @@ const policyCoreBody = insertAutoPolicySchema.omit(omitMeta).extend({
 // Nested create: vehicles get policyId injected server-side; a driver either
 // references an existing person (reusing their drivers row when one exists)
 // or creates a new person + driver in the same transaction.
-export const createPolicyVehicle = insertVehicleSchema.omit({
-  ...omitMeta,
-  policyId: true,
-})
+// On PATCH the nested vehicles keep `pre1981` and an unchecked `vin`:
+// updateAutoPolicyWithDetails applies the VIN rule against the stored
+// vehicles, inside the transaction that replaces them.
+export const updatePolicyVehicle = insertVehicleSchema
+  .omit({ ...omitMeta, policyId: true })
+  .extend(vehicleVinFields)
+export const createPolicyVehicle = updatePolicyVehicle.transform(applyVinRule)
 
 // dlNumber is optional on both branches — an agency may not have it yet
 // (e.g. a prospect client), so drivers can be recorded without one. A form
@@ -122,28 +151,25 @@ export const createPolicyDriver = z.discriminatedUnion("kind", [
   }),
 ])
 
-const policyChildren = {
-  vehicles: z.array(createPolicyVehicle).optional(),
-  drivers: z.array(createPolicyDriver).optional(),
-}
+const policyDrivers = z.array(createPolicyDriver).optional()
 
 function checkPolicyChildren(
-  body: {
-    vehicles?: z.infer<typeof createPolicyVehicle>[]
-    drivers?: z.infer<typeof createPolicyDriver>[]
-  },
+  body: { vehicles?: { vin: string }[]; drivers?: z.infer<typeof createPolicyDriver>[] },
   ctx: z.RefinementCtx
 ) {
   const vins = new Set<string>()
   body.vehicles?.forEach((vehicle, i) => {
-    if (vins.has(vehicle.vin)) {
+    // Upcased: the PATCH schema leaves vin as typed, and two spellings of one
+    // VIN are still the same vehicle twice.
+    const vin = vehicle.vin.toUpperCase()
+    if (vins.has(vin)) {
       ctx.addIssue({
         code: "custom",
         path: ["vehicles", i, "vin"],
         message: `Duplicate VIN in payload: ${vehicle.vin}`,
       })
     }
-    vins.add(vehicle.vin)
+    vins.add(vin)
   })
   const personIds = new Set<string>()
   body.drivers?.forEach((driver, i) => {
@@ -159,22 +185,40 @@ function checkPolicyChildren(
   })
 }
 
+function checkPolicyDates(
+  body: { effectiveDate: string; expirationDate: string },
+  ctx: z.RefinementCtx
+) {
+  const message = policyDateOrderError(body.effectiveDate, body.expirationDate)
+  if (message) ctx.addIssue({ code: "custom", path: ["expirationDate"], message })
+}
+
 export const createPolicyBody = policyCoreBody
-  .extend(policyChildren)
+  .extend({ vehicles: z.array(createPolicyVehicle).optional(), drivers: policyDrivers })
   .superRefine(checkPolicyChildren)
+  .superRefine(checkPolicyDates)
 
 // Partial like other update bodies, but vehicles/drivers are replace-all: key
 // absent leaves that collection untouched, [] clears it, [...] replaces it.
 // endorsementEffectiveDate isn't a policy column - it's the date this
 // specific edit takes effect, used only on the generated change form/log
 // (see recordPolicyChangeForm in routes/policies.ts), so it's edit-only.
+// No date-order or VIN rule here: both apply only to what the request changes,
+// which takes the stored row to tell (updateAutoPolicyWithDetails).
 export const updatePolicyBody = policyCoreBody
   .partial()
-  .extend({ ...policyChildren, endorsementEffectiveDate: z.iso.date().optional() })
+  .extend({
+    vehicles: z.array(updatePolicyVehicle).optional(),
+    drivers: policyDrivers,
+    endorsementEffectiveDate: z.iso.date().optional(),
+  })
   .superRefine(checkPolicyChildren)
 
-export const createVehicleBody = insertVehicleSchema.omit(omitMeta)
-export const updateVehicleBody = createVehicleBody.partial()
+const vehicleBody = insertVehicleSchema.omit(omitMeta).extend(vehicleVinFields)
+export const createVehicleBody = vehicleBody.transform(applyVinRule)
+// Unchecked for the same reason as updatePolicyVehicle: updateVehicle applies
+// the VIN rule against the stored row.
+export const updateVehicleBody = vehicleBody.partial()
 
 // logNumber and authorId are assigned server-side (a per-policy counter and
 // the session user), never accepted from the client. Logs are immutable, so
@@ -243,12 +287,25 @@ export const createCarrierBody = insertCarrierSchema.omit(omitMeta).extend({
 export const updateCarrierBody = createCarrierBody.partial()
 
 // Money arrives as a JSON number or a decimal string; normalize to a
-// 2-decimal string for the numeric(12,2) columns. `positiveMoney` rejects 0
-// and negatives.
+// 2-decimal string for the numeric(12,2) columns. `positiveMoney` rejects 0,
+// negatives, anything finer than a cent (0.004 would store as 0.00), and
+// anything the column cannot hold (Postgres answers that with an error the
+// app would report as a 500).
+export const MAX_MONEY = 9_999_999_999.99
+const WHOLE_CENTS = /^(\d+|\d*\.\d{1,2})$/
 const positiveMoney = z.union([z.number(), z.string().trim().min(1)]).transform((value, ctx) => {
-  const n = typeof value === "number" ? value : Number(value)
+  const text = typeof value === "number" ? String(value) : value
+  const n = Number(text)
   if (!Number.isFinite(n) || n <= 0) {
     ctx.addIssue({ code: "custom", message: "Must be a positive amount" })
+    return z.NEVER
+  }
+  if (n > MAX_MONEY) {
+    ctx.addIssue({ code: "custom", message: `Amount exceeds the maximum of ${MAX_MONEY}` })
+    return z.NEVER
+  }
+  if (!WHOLE_CENTS.test(text)) {
+    ctx.addIssue({ code: "custom", message: "Amounts are whole cents (at most 2 decimals)" })
     return z.NEVER
   }
   return n.toFixed(2)
@@ -297,11 +354,18 @@ export const createInvoiceItemBody = z
     }
   })
 
-export const createInvoiceBody = z.object({
-  policyId: idParam,
-  note: z.string().trim().max(2000).nullable().optional(),
-  items: z.array(createInvoiceItemBody).min(1),
-})
+export const createInvoiceBody = z
+  .object({
+    policyId: idParam,
+    note: z.string().trim().max(2000).nullable().optional(),
+    items: z.array(createInvoiceItemBody).min(1),
+  })
+  // Each item fits numeric(12,2) on its own; their sum is the invoice total
+  // and must fit too.
+  .refine((body) => body.items.reduce((sum, item) => sum + Number(item.amount), 0) <= MAX_MONEY, {
+    path: ["items"],
+    message: `Invoice total exceeds the maximum of ${MAX_MONEY}`,
+  })
 
 export const recordPaymentBody = z.object({
   invoiceId: idParam,
@@ -424,4 +488,22 @@ export const scheduledEmailQuery = z.object({
         .filter(Boolean)
     )
     .pipe(z.array(z.enum(scheduledEmailStatusEnum.enumValues)).optional()),
+})
+
+// Reusable page shape - a query string arrives as strings, so limit/offset
+// need coercion; the max keeps a single request from asking for a page big
+// enough to matter as a cost concern.
+export const paginationQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+})
+
+export const trustRangeQuery = z.object({
+  range: z.enum(TRUST_REPORT_RANGES).default("this-month"),
+})
+
+export const trustReportEntriesQuery = trustRangeQuery.extend(paginationQuery.shape).extend({
+  entryType: z.enum(trustLedgerEntryTypeEnum.enumValues).optional(),
+  itemType: z.enum(invoiceItemTypeEnum.enumValues).optional(),
+  carrierId: idParam.optional(),
 })

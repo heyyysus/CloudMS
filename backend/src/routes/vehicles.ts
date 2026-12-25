@@ -7,6 +7,7 @@ import {
   listVehicles,
   listVehiclesByPolicyId,
   updateVehicle,
+  VehicleWriteError,
 } from "../repositories"
 import { firstIssue, parseId } from "./helpers"
 import { createVehicleBody, idParam, updateVehicleBody } from "./schemas"
@@ -57,12 +58,17 @@ vehiclesRouter.patch("/vehicles/:id", requireAuth, async (req: Request, res: Res
     return
   }
 
-  const vehicle = await updateVehicle(req.orgId!, id, parsed.data)
-  if (!vehicle) {
-    res.status(404).json({ error: "Vehicle not found" })
-    return
+  try {
+    const vehicle = await updateVehicle(req.orgId!, id, parsed.data)
+    if (!vehicle) {
+      res.status(404).json({ error: "Vehicle not found" })
+      return
+    }
+    res.json(vehicle)
+  } catch (err) {
+    if (!(err instanceof VehicleWriteError)) throw err
+    res.status(400).json({ error: err.message })
   }
-  res.json(vehicle)
 })
 
 vehiclesRouter.delete("/vehicles/:id", requireAuth, async (req: Request, res: Response) => {

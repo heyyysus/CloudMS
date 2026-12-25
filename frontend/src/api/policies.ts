@@ -68,6 +68,10 @@ export function getPolicy(id: string, signal?: AbortSignal): Promise<PolicyDetai
 
 export interface CreatePolicyVehicleBody {
   vin: string
+  // "This is a pre-1981 vehicle": the server then accepts a VIN of 1-17
+  // letters and digits, and requires `year` to be before 1981. Request-only -
+  // it is never stored or returned.
+  pre1981?: boolean
   make: string
   model: string
   year: number

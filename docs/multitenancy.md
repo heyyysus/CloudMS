@@ -41,16 +41,12 @@ called out where they appear.
   policy_drivers, policy_logs, policy_attachments, policy_log_attachments,
   invoices, invoice_items, payments, receipts, trust_ledger, email_templates,
   email_log, reminder_rules, scheduled_emails. Each gets a foreign key to
-  `organizations` and a composite index led by `org_id`. #116 replaced
-  migrations with `drizzle-kit push`, so there is no backfill migration.
-  #130 dropped the column's temporary `NOT NULL DEFAULT 1` (a leftover from
-  when ids were sequential integers and `1` meant something) in favor of a
-  plain nullable `varchar(22)`, with no backfill. **Done (#121):** `org_id`
-  is `NOT NULL` again, with no default, on every tenant table - a one-off
-  `db:backfill-org` script assigns any legacy `NULL` row to the default
-  organization (or derives it from the row's parent) before `drizzle-kit
-  push` emits the `SET NOT NULL`, so an insert without `org_id` now fails at
-  the database rather than landing invisibly.
+  `organizations` and a composite index led by `org_id`. **Done (#121):**
+  `org_id` is `NOT NULL`, with no default, on every tenant table, so an
+  insert without `org_id` fails at the database rather than landing
+  invisibly. The schema is built from the checked-in migrations in
+  `backend/drizzle` (#181), starting from one baseline; the backfill scripts
+  that carried older databases forward are gone with the data they served.
 - **Multiple users can belong to one organization, and one user can belong to
   multiple organizations** via an `org_memberships` table (`user_id`, `org_id`,
   `role`, `is_active`, unique on `(user_id, org_id)`) rather than an `org_id`
@@ -141,9 +137,9 @@ both touch every table's columns.
   every repository filtering by an explicit `orgId`; layer 2 is Postgres
   itself refusing to show the non-superuser `app` role rows outside the
   current org, so a repository call that forgot its `where` still can't leak
-  data. `backend/src/db/rls.ts` runs after `roles.ts` on every `db:push` and on
-  every container boot (Dockerfile `CMD`, where push has just dropped the
-  policies it does not know about) and,
+  data. `backend/src/db/rls.ts` runs after `roles.ts` on every `db:migrate` and on
+  every container boot (Dockerfile `CMD`; `schema.ts` does not declare the
+  policies, so no migration creates them) and,
   for each of the 21 tenant tables listed there, idempotently enables and
   *forces* row-level security and creates a `FOR ALL` policy of `org_id =
   current_setting('app.org_id', true)` for both `USING` and `WITH CHECK`. A
@@ -199,7 +195,7 @@ both touch every table's columns.
   fixture builders do this so ordinary repository tests don't have to.
 
   `adminDb` (`backend/src/db/pools.ts`) is the table-owner role and bypasses
-  RLS entirely; it stays reserved for schema push, role grants,
+  RLS entirely; it stays reserved for migrations, role grants,
   bootstrap/seed, and the reminder planner/dispatcher (a background job has
   no request-scoped org context, so its own `p.org_id = r.org_id`-style joins
   are what prevent cross-tenant reads there, not RLS). An ESLint rule

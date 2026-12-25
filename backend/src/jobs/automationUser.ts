@@ -3,7 +3,7 @@ import { adminDb } from "../db"
 import { users } from "../db/schema"
 import type { User } from "../types"
 
-// Bootstrapped by src/db/bootstrap.ts. Deliberately a .local address: it must
+// Created by src/db/baselineUsers.ts. Deliberately a .local address: it must
 // never be deliverable, and it is only ever used as a lookup key.
 export const AUTOMATION_USER_EMAIL = "automation@cloudms.local"
 

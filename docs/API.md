@@ -36,12 +36,15 @@ depth — this doc assumes that context and focuses on the resource routes.
   of these tables hold secrets, unlike `users`/`sessions`, so no field
   whitelisting is needed.
 - **Errors**: `{ "error": string }`. Status codes:
-  - `400` — request body/query failed validation (Zod)
+  - `400` — request body/query failed validation (Zod), or the body is not
+    valid JSON (`{ "error": "Malformed JSON body" }`)
   - `401` — no/invalid/expired session
   - `403` — authenticated but wrong role
   - `404` — no row with that id
   - `409` — a Postgres constraint would be violated (duplicate unique value,
     or a foreign key still referencing the row being deleted)
+  - `413` / `415` — body too large, or in a charset or encoding the body
+    parser cannot read
   - `500` — unexpected error (logged server-side, no detail leaked to the client)
 - **Row ids**: every id and foreign key, in every route's params/body/
   response, is an opaque 22-character base64url string
@@ -288,10 +291,24 @@ Body fields: `clientId`, `carrierId`, `policyNumber` (unique),
 (all optional), `effectiveDate`, `expirationDate` (`YYYY-MM-DD`), `status`
 (optional; `pending`/`active`/`cancelled`/`expired`, default `pending`).
 
+**Date order:** `expirationDate` must be after `effectiveDate`, or the request
+is a `400` (`"Expiration date must be after the effective date"`).
+
+- **POST** always checks it.
+- **PATCH checks it only when the request changes a date.** A date that is
+  omitted, or sent with its stored value, is not a change. So a policy already
+  stored with inverted or equal dates still accepts a PATCH of `status`, its
+  vehicles, or anything else, and is only held to the rule once one of its
+  dates moves.
+- When a PATCH changes one date, it is compared with the stored other one. The
+  policy row is locked for that comparison, so two concurrent single-date
+  PATCHes cannot each pass against a date the other is replacing.
+
 Both POST and PATCH additionally accept:
 
 - `vehicles` (optional array): vehicle objects as in the [Vehicles](#vehicles)
-  body fields, minus `policyId` (injected server-side).
+  body fields, minus `policyId` (injected server-side). Each may carry
+  `pre1981`; the [VIN rules](#vin-rules) apply to each.
 - `drivers` (optional array): each entry is either
   `{ "kind": "existing", "personId": string, "dlNumber"?: string, "rating"?: "rated"|"excluded", "sr22"?: boolean }`
   — reusing that person's `drivers` row if one already exists (in which case
@@ -311,6 +328,10 @@ link — the underlying `drivers`/`persons` rows are never deleted, since a
 person may be a client, an insured, or linked to another policy. The parent
 field update and both child replacements happen inside one transaction, so a
 validation failure (e.g. an unknown `personId`) rolls back the whole PATCH.
+
+Replace-all sends no vehicle ids, so an incoming vehicle is matched to a
+stored one **by VIN**: a VIN already on the policy counts as unchanged (see
+[VIN rules](#vin-rules)), any other VIN is new.
 
 Example response (`GET /policies/:id`, `POST /policies`, and
 `PATCH /policies/:id` all return this same detail shape):
@@ -361,11 +382,48 @@ below.
 | PATCH | `/vehicles/:id` | any | partial |
 | DELETE | `/vehicles/:id` | any (no admin restriction) | |
 
-Body fields: `policyId`, `vin` (unique, 17 chars), `make`, `model`, `year`,
+Body fields: `policyId`, `vin` (unique per policy; see
+[VIN rules](#vin-rules)), `pre1981` (optional boolean, request-only), `make`,
+`model`, `year`,
 `garagingZip`, plus ten optional coverage limit strings: `coverageBi`,
 `coveragePd`, `coverageUmbi`, `coverageUmpd`, `coverageCdw`,
 `coverageMedpay`, `coverageColl`, `coverageComp`,
 `coverageRentalReimbursement`, `coverageTowing`.
+
+### VIN rules
+
+The same rules apply to `POST /vehicles`, `PATCH /vehicles/:id`, and nested
+`vehicles` on `POST /policies` and `PATCH /policies/:id`. A stored VIN is
+always trimmed and upcased.
+
+| `pre1981` | Accepted `vin` | Also required |
+|---|---|---|
+| omitted or `false` | exactly 17 characters, `A-Z`/`0-9` excluding `I`, `O`, `Q` (the `/vin-decode` rule) | |
+| `true` | 1 to 17 characters, `A-Z`/`0-9` (`I`, `O`, `Q` allowed) | `year` before 1981 |
+
+`pre1981` is the form's "This is a pre-1981 vehicle" checkbox: VINs were not
+standardised to 17 characters before model year 1981. It is **not stored and
+never returned** — it only selects the rule for this request. `pre1981: true`
+with a `year` of 1981 or later is a `400` whatever the VIN, so the flag cannot
+admit a short VIN on a modern vehicle. On `PATCH /vehicles/:id` the stored
+`year` is used when the request sends none.
+
+**The VIN is checked only when the request sets or changes it.** Rows written
+before these rules existed may hold a short or empty VIN, and they stay
+editable:
+
+- `PATCH /vehicles/:id` without `vin`, `year` or `pre1981` never checks the
+  VIN.
+- A `vin` equal to the stored one (ignoring case and surrounding spaces) is
+  unchanged: it is accepted and kept as stored, even if the rules above would
+  reject it. On `PATCH /policies/:id` "the stored one" is any vehicle already
+  on that policy with that VIN.
+- One exception: a vehicle whose stored `year` is before 1981 cannot move to
+  1981 or later while keeping a VIN that is not a standard 17-character one.
+
+Errors are `400`: `"A VIN is 17 characters"`, `"Invalid VIN"`,
+`"A pre-1981 VIN is 1 to 17 letters and digits"`,
+`"Only a vehicle with a model year before 1981 can be marked pre-1981"`.
 
 ## Policy Logs
 
@@ -638,6 +696,11 @@ and **may drop trailing zeros** (`"300"` == `"300.00"`); parse before comparing.
 Top-level computed fields (`total`, `amountPaid`, `amountApplied`, `changeGiven`,
 `amountDueAfter`, trust `balance`) always carry two decimals.
 
+Amounts sent in a body (`items[].amount`, payment `amount`) may be a JSON
+number or a decimal string. They must be positive, whole cents (at most two
+decimals: `0.004` and `"10.005"` are `400`), and at most `9999999999.99`, the
+column maximum; an invoice's items must also sum to no more than that.
+
 ### Invoices
 
 An invoice belongs to a policy and has one or more line items. Each item is one
@@ -706,6 +769,44 @@ opposite-direction rows that net out automatically.
 Entry types: `payment_received` (in), `carrier_sweep` (out, carries `carrierId`),
 `agency_fee` (out). A fully collected-and-settled transaction nets the trust
 balance back to `0.00`.
+
+### Trust reporting
+
+Org-wide reads over the same `trust_ledger` rows, admin-only: a date-ranged
+summary, a bucketed series, and a paginated entry list. All three take
+`?range=this-month|last-3-months|ytd|all-time` and bucket in the
+organization's `reminder_timezone` (`this-month` by day, `last-3-months` by
+week, `ytd` and `all-time` by month) — a `date_trunc` on the wall-clock
+reading of `created_at`, the read-side inverse of the send-hour conversion the
+reminder planner (`jobs/planner.ts`) does on write. All three are
+**as-corrected**: a reversal and the row it reverses are both excluded, not
+netted.
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/trust-report/summary` | admin | `{ rangeStart, rangeEnd, granularity, openingBalance, totalIn, totalOut, closingBalance }` |
+| GET | `/trust-report/series` | admin | one point per bucket, oldest first: `{ bucketStart, balance, in, out }`; `balance` is the running balance at the end of the bucket |
+| GET | `/trust-report/entries` | admin | paginated, newest first: `{ rows, total, limit, offset }` |
+
+`rangeStart`, `rangeEnd` and `bucketStart` are `YYYY-MM-DD` dates in the
+organization's time zone. `rangeEnd` is always today; `rangeStart` is `null`
+for `all-time`. `granularity` is `day`, `week` or `month`.
+
+`series` runs through today and includes buckets with no activity. `all-time`
+starts at the first entry, and is `[]` with no entries. Weeks start on Monday,
+so the first week of `last-3-months` can start before `rangeStart`; it counts
+only entries inside the range.
+
+`openingBalance` is the as-corrected net strictly before the range (`0.00` for
+`all-time`, which has no lower bound); `closingBalance` = opening + in − out.
+
+`entries` accepts `limit` (default 50, max 200) and `offset` (default 0), plus
+optional `entryType`, `itemType` (an invoice item type, e.g.
+`new_business_sweep`), and `carrierId` filters. Each entry adds `clientId`,
+`clientName`, `policyId`, `policyNumber`, `carrierId`/`carrierName` (sweep
+entries only), and `itemType` (null for `payment_received`) to the ledger
+row's own fields. `total` counts every match, even when `offset` is past the
+last page.
 
 ## Search
 

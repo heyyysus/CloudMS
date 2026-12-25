@@ -31,13 +31,13 @@ See [PROJECT.md](./PROJECT.md) for what this project is and where it's headed. T
    DATABASE_URL=postgresql://app:password@localhost:5433/myapp
    ```
 
-   `DATABASE_ADMIN_URL` is the owner connection, used by `db:push`, `db:seed` and `db:bootstrap`. `DATABASE_URL` is the non-superuser `app` role that the API, the scheduler and the test suite run as; `db:push` creates it, so it won't exist until after step 3.
+   `DATABASE_ADMIN_URL` is the owner connection, used by `db:migrate`, `db:seed` and `db:bootstrap`. `DATABASE_URL` is the non-superuser `app` role that the API, the scheduler and the test suite run as; `db:migrate` creates it, so it won't exist until after step 3.
 
-3. Install dependencies and push the schema:
+3. Install dependencies and apply the migrations:
 
    ```bash
    npm install
-   npm run db:push       # applies schema.ts and creates/grants the app role, non-interactively
+   npm run db:migrate    # applies backend/drizzle and creates/grants the app role
    npm run db:bootstrap  # inserts baseline rows (admin user, automation user, email templates)
    npm run db:seed       # optional: seeds an example carrier, client, and policy
    ```
@@ -64,10 +64,35 @@ See [PROJECT.md](./PROJECT.md) for what this project is and where it's headed. T
 | `npm test` | Run the Vitest suite |
 | `npm run build` | Compile to `dist/` |
 | `npm run start` | Run the compiled build (`dist/index.js`) |
-| `npm run db:push` | Apply `schema.ts` to the database non-interactively and create/grant the `app` role |
+| `npm run db:migrate` | Apply the checked-in migrations in `backend/drizzle`, create/grant the `app` role, and apply row-level security |
+| `npm run db:generate` | Write a new migration into `backend/drizzle` from the changes in `schema.ts` |
 | `npm run db:bootstrap` | Insert baseline rows (admin user, automation user, email templates) |
 | `npm run db:studio` | Open Drizzle Studio against the configured `DATABASE_ADMIN_URL` |
 | `npm run logs` | Print the last 100 lines of the app container's logs (`docker compose logs --tail 100 app`) |
+
+### Changing the schema
+
+The database is built from the SQL files in `backend/drizzle`, in order. Nothing diffs `schema.ts` against a live database, so a schema change needs a migration:
+
+1. Edit `backend/src/db/schema.ts`.
+2. Run `npm run db:generate`. It writes `backend/drizzle/NNNN_<name>.sql` and updates `backend/drizzle/meta`.
+3. Read the SQL. It runs unattended on every boot, against production data.
+4. Run `npm run db:migrate`, then commit `schema.ts` and `backend/drizzle` together.
+
+Never edit a migration that has merged: databases that already ran it will not run it again. `npm test` fails while `schema.ts` has a change with no migration (`src/db/migrate.test.ts`).
+
+### Databases built before migrations
+
+`db:migrate` refuses a database that has tables but no recorded migrations: one built by the old `db:push`. Pick one, once per database:
+
+- **Recreate it** (loses its rows): drop and create the database, then `npm run db:migrate`.
+- **Keep it** (only if it was pushed from the same `schema.ts` as the baseline): record the baseline as applied, then `npm run db:migrate`.
+
+  ```sql
+  CREATE SCHEMA IF NOT EXISTS drizzle;
+  CREATE TABLE IF NOT EXISTS drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint);
+  INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('baseline', 1798176791395);
+  ```
 
 ## Option B: Run the full stack in Docker
 
@@ -98,7 +123,8 @@ Run the same checks CI runs so a push doesn't fail in Actions. From `backend/`:
 npm run typecheck
 npm run lint
 npm run format:check   # or `npm run format` to auto-fix
-npm run db:push        # if the change touches schema.ts
+npm run db:generate    # if the change touches schema.ts; commit backend/drizzle
+npm run db:migrate     # applies it to your database
 npm test
 npm run build
 ```
@@ -143,6 +169,8 @@ for and how to obtain them.
 ## Deployment
 
 Merges to `main` that pass CI (typecheck, lint, format check, tests, build) trigger `.github/workflows/ci.yml`'s `image` job, which builds `backend/Dockerfile` on the runner and pushes it to `ghcr.io/heyyysus/cloudms-app` tagged `latest` and with the commit SHA. The `deploy` job then SSHes into the deploy host and runs `scripts/start.sh` (`git pull` + `docker compose pull app` + `docker compose up -d`) — nothing is built on the host. Deploy credentials (`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`) are configured as GitHub Actions secrets; pushing to GHCR uses the per-run `GITHUB_TOKEN`, and the package is public so the host pulls without credentials.
+
+The container applies pending migrations before it serves (`backend/Dockerfile` `CMD`: extensions → migrate → roles → rls → bootstrap → server). A failed migration rolls back and the container exits, so `scripts/start.sh` reports the deploy as failed.
 
 To roll back, edit the `app` image on the host to a known-good SHA tag (`ghcr.io/heyyysus/cloudms-app:<sha>`) and run `docker compose up -d app`.
 

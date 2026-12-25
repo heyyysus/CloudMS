@@ -93,7 +93,7 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/stage.log") 2>&1
           set -euo pipefail
-          (cd backend && npm ci --legacy-peer-deps && npm run db:push && npm run db:bootstrap)
+          (cd backend && npm ci --legacy-peer-deps && npm run db:migrate && npm run db:bootstrap)
           (cd frontend && npm ci)
 
       - name: Build prompt

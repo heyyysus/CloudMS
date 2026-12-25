@@ -51,7 +51,10 @@ Read `backend/src/db/schema.ts` for the exact columns; do not guess.
 | 7 | `docker restart` the app container, wait for `/health`, repeat check 1 | still 21 and 21 |
 
 Check 4 to 6 use the `app` role with `PGPASSWORD=password` against the published
-port. Check 7 is the one that catches "push dropped the policies".
+port. Check 7 is the one that catches a second boot losing the policies: the
+`CMD` chain is extensions → migrate → roles → rls → bootstrap → server, and on
+a restart `migrate` must find nothing to apply. A boot log that applies a
+migration twice, or `/health` never answering after the restart, is a **fail**.
 
 ### 4. Clean up, always
 `docker rm -f` both containers, `docker rmi` the image, `git worktree remove` the

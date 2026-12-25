@@ -9,6 +9,7 @@ import {
   policyDrivers,
   vehicles,
 } from "../db/schema"
+import { normalizeVin, policyDateOrderError, resolveVin } from "../policyRules"
 import type { AutoPolicy, DriverRating, NewAutoPolicy, NewPerson, NewVehicle } from "../types"
 import { CrossOrgReferenceError } from "./errors"
 
@@ -97,8 +98,11 @@ export interface CreatePolicyInput extends Omit<NewAutoPolicy, "orgId"> {
   drivers?: CreatePolicyDriverInput[]
 }
 
+// `pre1981` is the request's "This is a pre-1981 vehicle" flag, not a column.
+export type UpdatePolicyVehicleInput = CreatePolicyVehicleInput & { pre1981?: boolean }
+
 export interface UpdatePolicyInput extends Partial<Omit<NewAutoPolicy, "orgId">> {
-  vehicles?: CreatePolicyVehicleInput[]
+  vehicles?: UpdatePolicyVehicleInput[]
   drivers?: CreatePolicyDriverInput[]
 }
 
@@ -246,6 +250,13 @@ export async function updateAutoPolicy(
 // replaces it (vehicle row ids change; removed drivers are unlinked, never
 // deleted, since a person/driver may be linked elsewhere). Returns undefined
 // when no policy has that id.
+//
+// Two rules are enforced here rather than in the request schema, because
+// both apply only to what the request changes and so need the stored row:
+// date order (when a date changes) and the VIN rule (for a VIN that isn't
+// already on the policy). They throw PolicyWriteError. The policy row is
+// locked first, so two concurrent updates can't each be checked against
+// stored values the other is about to replace.
 export async function updateAutoPolicyWithDetails(
   orgId: string,
   id: string,
@@ -254,22 +265,54 @@ export async function updateAutoPolicyWithDetails(
   const { vehicles: vehicleInputs, drivers: driverInputs, ...policyFields } = input
 
   const found = await db.transaction(async (tx) => {
+    const [stored] = await tx
+      .select({
+        effectiveDate: autoPolicies.effectiveDate,
+        expirationDate: autoPolicies.expirationDate,
+      })
+      .from(autoPolicies)
+      .where(and(eq(autoPolicies.id, id), eq(autoPolicies.orgId, orgId)))
+      .for("update")
+    if (!stored) return false
+
     await checkClientAndCarrier(tx, orgId, policyFields.clientId, policyFields.carrierId)
 
-    const [policy] = await tx
+    // A request that resends the stored dates (the Endorse form always sends
+    // both) changes neither, so a term stored inverted stays editable.
+    const effectiveDate = policyFields.effectiveDate ?? stored.effectiveDate
+    const expirationDate = policyFields.expirationDate ?? stored.expirationDate
+    if (effectiveDate !== stored.effectiveDate || expirationDate !== stored.expirationDate) {
+      const dateError = policyDateOrderError(effectiveDate, expirationDate)
+      if (dateError) throw new PolicyWriteError(dateError)
+    }
+
+    await tx
       .update(autoPolicies)
       .set({ ...policyFields, updatedAt: new Date() })
       .where(and(eq(autoPolicies.id, id), eq(autoPolicies.orgId, orgId)))
-      .returning({ id: autoPolicies.id })
-    if (!policy) return false
 
     if (vehicleInputs !== undefined) {
+      // Replace-all carries no vehicle ids, so the VIN is the only thing tying
+      // an incoming vehicle to a stored one: a VIN already on this policy is
+      // unchanged, anything else is new and gets the full rule.
+      const storedVehicles = await tx
+        .select({ vin: vehicles.vin, year: vehicles.year })
+        .from(vehicles)
+        .where(and(eq(vehicles.policyId, id), eq(vehicles.orgId, orgId)))
+      const storedByVin = new Map(
+        storedVehicles.map((vehicle) => [normalizeVin(vehicle.vin), vehicle])
+      )
+      const rows = vehicleInputs.map(({ pre1981, ...vehicle }) => {
+        const resolved = resolveVin(
+          { vin: vehicle.vin, year: vehicle.year, pre1981 },
+          storedByVin.get(normalizeVin(vehicle.vin))
+        )
+        if ("error" in resolved) throw new PolicyWriteError(resolved.error)
+        return { ...vehicle, vin: resolved.vin, policyId: id, orgId }
+      })
+
       await tx.delete(vehicles).where(and(eq(vehicles.policyId, id), eq(vehicles.orgId, orgId)))
-      if (vehicleInputs.length > 0) {
-        await tx
-          .insert(vehicles)
-          .values(vehicleInputs.map((vehicle) => ({ ...vehicle, policyId: id, orgId })))
-      }
+      if (rows.length > 0) await tx.insert(vehicles).values(rows)
     }
 
     if (driverInputs !== undefined) {

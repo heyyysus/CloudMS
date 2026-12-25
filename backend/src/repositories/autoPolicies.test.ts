@@ -78,8 +78,8 @@ describe("createAutoPolicyWithDetails", () => {
       createAutoPolicyWithDetails(orgId, {
         ...policyValues(carrier.id, client.id, "FULL"),
         vehicles: [
-          { ...vehicleValues("APRTVIN0000000001"), coverageBi: "100/300" },
-          vehicleValues("APRTVIN0000000002"),
+          { ...vehicleValues("APRTVN00000000001"), coverageBi: "100/300" },
+          vehicleValues("APRTVN00000000002"),
         ],
         drivers: [
           { kind: "existing", personId: insured.id, dlNumber: "D-APRT-1" },
@@ -97,7 +97,7 @@ describe("createAutoPolicyWithDetails", () => {
     expect(detail.policyNumber).toBe(`${POLICY_PREFIX}FULL`)
     expect(detail.carrier.id).toBe(carrier.id)
     expect(detail.vehicles).toHaveLength(2)
-    expect(detail.vehicles.find((v) => v.vin === "APRTVIN0000000001")?.coverageBi).toBe("100/300")
+    expect(detail.vehicles.find((v) => v.vin === "APRTVN00000000001")?.coverageBi).toBe("100/300")
     expect(detail.policyDrivers).toHaveLength(2)
 
     const insuredDriver = detail.policyDrivers.find((pd) => pd.driver.personId === insured.id)
@@ -175,7 +175,7 @@ describe("createAutoPolicyWithDetails", () => {
       runInOrg(orgId, () =>
         createAutoPolicyWithDetails(orgId, {
           ...policyValues(carrier.id, client.id, "TAKEN"),
-          vehicles: [vehicleValues("APRTVIN0000000009")],
+          vehicles: [vehicleValues("APRTVN00000000009")],
           drivers: [
             {
               kind: "new",
@@ -196,7 +196,7 @@ describe("createAutoPolicyWithDetails", () => {
   })
 
   it("allows the same VIN on different policies but not twice on one policy", async () => {
-    const vin = "APRTVIN0000000042"
+    const vin = "APRTVN00000000042"
 
     const first = await runInOrg(orgId, () =>
       createAutoPolicyWithDetails(orgId, {
@@ -354,7 +354,7 @@ describe("updateAutoPolicyWithDetails", () => {
     const original = await runInOrg(orgId, () =>
       createAutoPolicyWithDetails(orgId, {
         ...policyValues(carrier.id, client.id, "UPD-FULL"),
-        vehicles: [vehicleValues("APRTVIN0000000101")],
+        vehicles: [vehicleValues("APRTVN00000000101")],
         drivers: [{ kind: "existing", personId: keptPerson.id, dlNumber: "D-APRT-UPD1" }],
       })
     )
@@ -362,7 +362,7 @@ describe("updateAutoPolicyWithDetails", () => {
 
     const updated = await runInOrg(orgId, () =>
       updateAutoPolicyWithDetails(orgId, original.id, {
-        vehicles: [vehicleValues("APRTVIN0000000102")],
+        vehicles: [vehicleValues("APRTVN00000000102")],
         drivers: [
           {
             kind: "new",
@@ -376,7 +376,7 @@ describe("updateAutoPolicyWithDetails", () => {
     )
 
     expect(updated?.vehicles).toHaveLength(1)
-    expect(updated?.vehicles[0].vin).toBe("APRTVIN0000000102")
+    expect(updated?.vehicles[0].vin).toBe("APRTVN00000000102")
     expect(updated?.policyDrivers).toHaveLength(1)
     expect(updated?.policyDrivers[0].driver.person.firstName).toBe("UpdNew")
 
@@ -395,7 +395,7 @@ describe("updateAutoPolicyWithDetails", () => {
     const original = await runInOrg(orgId, () =>
       createAutoPolicyWithDetails(orgId, {
         ...policyValues(carrier.id, client.id, "UPD-OMIT"),
-        vehicles: [vehicleValues("APRTVIN0000000201")],
+        vehicles: [vehicleValues("APRTVN00000000201")],
       })
     )
     const vehicleId = original.vehicles[0].id
@@ -419,7 +419,7 @@ describe("updateAutoPolicyWithDetails", () => {
     const original = await runInOrg(orgId, () =>
       createAutoPolicyWithDetails(orgId, {
         ...policyValues(carrier.id, client.id, "UPD-CLEAR"),
-        vehicles: [vehicleValues("APRTVIN0000000301")],
+        vehicles: [vehicleValues("APRTVN00000000301")],
         drivers: [{ kind: "existing", personId: person.id, dlNumber: "D-APRT-CLR" }],
       })
     )
@@ -444,14 +444,14 @@ describe("updateAutoPolicyWithDetails", () => {
     const original = await runInOrg(orgId, () =>
       createAutoPolicyWithDetails(orgId, {
         ...policyValues(carrier.id, client.id, "UPD-RB"),
-        vehicles: [vehicleValues("APRTVIN0000000401")],
+        vehicles: [vehicleValues("APRTVN00000000401")],
       })
     )
 
     await expect(
       runInOrg(orgId, () =>
         updateAutoPolicyWithDetails(orgId, original.id, {
-          vehicles: [vehicleValues("APRTVIN0000000402")],
+          vehicles: [vehicleValues("APRTVN00000000402")],
           drivers: [{ kind: "existing", personId: MISSING_ROW_ID, dlNumber: "D-APRT-X" }],
         })
       )
@@ -459,7 +459,7 @@ describe("updateAutoPolicyWithDetails", () => {
 
     const detail = await runInOrg(orgId, () => updateAutoPolicyWithDetails(orgId, original.id, {}))
     expect(detail?.vehicles).toHaveLength(1)
-    expect(detail?.vehicles[0].vin).toBe("APRTVIN0000000401")
+    expect(detail?.vehicles[0].vin).toBe("APRTVN00000000401")
     expect(detail?.policyDrivers).toHaveLength(0)
   })
 

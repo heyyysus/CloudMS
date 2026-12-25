@@ -459,6 +459,201 @@ describe("PATCH /policies/:id", () => {
   })
 })
 
+describe("PATCH /policies/:id date order", () => {
+  // Each PATCH alone keeps the stored term valid; applied together the term
+  // inverts. Without a row lock both read the same stored dates and both win.
+  it("never stores inverted dates from two concurrent single-date PATCHes", async () => {
+    const user = await ctx.user("policies-date-race")
+    const cookie = await ctx.cookie(user.id)
+
+    for (let round = 0; round < 5; round++) {
+      // Fixture term: 2026-01-01 to 2027-01-01.
+      const policy = await ctx.policy()
+      const responses = await Promise.all([
+        request(app)
+          .patch(`/policies/${policy.id}`)
+          .set("Cookie", cookie)
+          .send({ effectiveDate: "2026-09-01" }),
+        request(app)
+          .patch(`/policies/${policy.id}`)
+          .set("Cookie", cookie)
+          .send({ expirationDate: "2026-06-01" }),
+      ])
+      expect(responses.map((res) => res.status).sort(), `round ${round}`).toEqual([200, 400])
+
+      const stored = await request(app).get(`/policies/${policy.id}`).set("Cookie", cookie)
+      expect(stored.body.expirationDate > stored.body.effectiveDate, `round ${round}`).toBe(true)
+    }
+  })
+
+  it("leaves a policy stored with inverted dates editable when no date changes", async () => {
+    const user = await ctx.user("policies-legacy-dates")
+    const cookie = await ctx.cookie(user.id)
+    // createAutoPolicy (unlike the route) applies no date rule, so this is the
+    // row an older build could have stored.
+    const policy = await ctx.policy({
+      effectiveDate: "2026-06-01",
+      expirationDate: "2026-01-01",
+      status: "pending",
+    })
+
+    const statusOnly = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({ status: "active" })
+    expect(statusOnly.status).toBe(200)
+    expect(statusOnly.body.status).toBe("active")
+
+    // The Endorse form resends both dates with every save.
+    const resent = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({ effectiveDate: "2026-06-01", expirationDate: "2026-01-01", status: "cancelled" })
+    expect(resent.status).toBe(200)
+    expect(resent.body.status).toBe("cancelled")
+  })
+
+  it("still checks a policy stored with inverted dates once a date changes", async () => {
+    const user = await ctx.user("policies-legacy-dates-change")
+    const cookie = await ctx.cookie(user.id)
+    const policy = await ctx.policy({ effectiveDate: "2026-06-01", expirationDate: "2026-01-01" })
+
+    const stillInverted = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({ expirationDate: "2026-03-01" })
+    expect(stillInverted.status).toBe(400)
+    expect(stillInverted.body.error).toBe("Expiration date must be after the effective date")
+
+    const repaired = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({ expirationDate: "2026-12-01" })
+    expect(repaired.status).toBe(200)
+    expect(repaired.body.expirationDate).toBe("2026-12-01")
+  })
+})
+
+describe("PATCH /policies/:id nested VIN rules", () => {
+  const vehicleBody = (vin: string, extra: Record<string, unknown> = {}) => ({
+    vin,
+    make: "Ford",
+    model: "Focus",
+    year: 2015,
+    garagingZip: "10001",
+    ...extra,
+  })
+
+  it("accepts an endorsement that resends a stored VIN the rules would reject", async () => {
+    const user = await ctx.user("policies-legacy-vin")
+    const cookie = await ctx.cookie(user.id)
+    const policy = await ctx.policy()
+    // Stored before the VIN rules existed: one partial, one empty.
+    await ctx.vehicle({ policyId: policy.id, vin: "Short1", year: 2015 })
+    await ctx.vehicle({ policyId: policy.id, vin: "", year: 2015 })
+
+    const res = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({
+        // The form upcases what it resends; that is still the stored VIN.
+        vehicles: [
+          vehicleBody("SHORT1", { coverageColl: "500" }),
+          vehicleBody(""),
+          vehicleBody("patchvn0000000003"),
+        ],
+      })
+
+    expect(res.status).toBe(200)
+    const vins = res.body.vehicles.map((v: { vin: string }) => v.vin).sort()
+    expect(vins).toEqual(["", "PATCHVN0000000003", "Short1"])
+  })
+
+  it("returns 400 for a VIN the request changes to an invalid one", async () => {
+    const user = await ctx.user("policies-changed-vin")
+    const cookie = await ctx.cookie(user.id)
+    const policy = await ctx.policy()
+    await ctx.vehicle({ policyId: policy.id, vin: "SHORT1", year: 2015 })
+
+    const res = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({ vehicles: [vehicleBody("SHORT2")] })
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe("A VIN is 17 characters")
+
+    const after = await request(app).get(`/policies/${policy.id}`).set("Cookie", cookie)
+    expect(after.body.vehicles.map((v: { vin: string }) => v.vin)).toEqual(["SHORT1"])
+  })
+
+  it("accepts a short VIN only with pre1981 and a model year before 1981", async () => {
+    const user = await ctx.user("policies-pre1981")
+    const cookie = await ctx.cookie(user.id)
+    const policy = await ctx.policy()
+    const patch = (vehicle: Record<string, unknown>) =>
+      request(app)
+        .patch(`/policies/${policy.id}`)
+        .set("Cookie", cookie)
+        .send({ vehicles: [vehicle] })
+
+    const unflagged = await patch(vehicleBody("194675s123456", { year: 1967 }))
+    expect(unflagged.status).toBe(400)
+
+    const modern = await patch(vehicleBody("194675S123456", { year: 1981, pre1981: true }))
+    expect(modern.status).toBe(400)
+    expect(modern.body.error).toBe(
+      "Only a vehicle with a model year before 1981 can be marked pre-1981"
+    )
+
+    const flagged = await patch(vehicleBody("194675s123456", { year: 1967, pre1981: true }))
+    expect(flagged.status).toBe(200)
+    expect(flagged.body.vehicles[0].vin).toBe("194675S123456")
+    expect(flagged.body.vehicles[0]).not.toHaveProperty("pre1981")
+  })
+
+  it("stops accepting a pre-1981 VIN once the vehicle's year moves to 1981 or later", async () => {
+    const user = await ctx.user("policies-pre1981-year")
+    const cookie = await ctx.cookie(user.id)
+    const policy = await ctx.policy()
+    await ctx.vehicle({ policyId: policy.id, vin: "194675S123456", year: 1967 })
+
+    const res = await request(app)
+      .patch(`/policies/${policy.id}`)
+      .set("Cookie", cookie)
+      .send({ vehicles: [vehicleBody("194675S123456", { year: 1990 })] })
+    expect(res.status).toBe(400)
+  })
+})
+
+describe("POST /policies nested VIN rules", () => {
+  it("accepts a pre-1981 vehicle and rejects the flag on a modern one", async () => {
+    const user = await ctx.user("policies-create-pre1981")
+    const cookie = await ctx.cookie(user.id)
+    const client = await ctx.client()
+    const carrier = await ctx.carrier()
+    const create = (policyNumber: string, vehicle: Record<string, unknown>) =>
+      request(app)
+        .post("/policies")
+        .set("Cookie", cookie)
+        .send({
+          clientId: client.id,
+          carrierId: carrier.id,
+          policyNumber,
+          effectiveDate: "2026-01-01",
+          expirationDate: "2027-01-01",
+          vehicles: [{ make: "Chevrolet", model: "Corvette", garagingZip: "10001", ...vehicle }],
+        })
+
+    const modern = await create("TESTPOL-PRE81-A", { vin: "194675S", year: 2001, pre1981: true })
+    expect(modern.status).toBe(400)
+
+    const classic = await create("TESTPOL-PRE81-B", { vin: "194675s", year: 1967, pre1981: true })
+    expect(classic.status).toBe(201)
+    ctx.track("policy", classic.body.id)
+    expect(classic.body.vehicles[0].vin).toBe("194675S")
+  })
+})
+
 describe("PATCH /policies/:id change form", () => {
   it("logs the change and uploads a PDF attachment when a field actually changes", async () => {
     const user = await ctx.user("policies-changeform")

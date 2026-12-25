@@ -285,15 +285,27 @@ Example response (`GET /clients/:id`, `POST /clients`, and `PATCH
 
 Body fields: `clientId`, `carrierId`, `policyNumber` (unique),
 `policyAddress1`, `policyAddress2`, `policyCity`, `policyState`, `policyZip`
-(all optional), `effectiveDate`, `expirationDate` (`YYYY-MM-DD`; expiration
-must be after the effective date, on PATCH checked against the stored date
-when only one is sent), `status` (optional;
-`pending`/`active`/`cancelled`/`expired`, default `pending`).
+(all optional), `effectiveDate`, `expirationDate` (`YYYY-MM-DD`), `status`
+(optional; `pending`/`active`/`cancelled`/`expired`, default `pending`).
+
+**Date order:** `expirationDate` must be after `effectiveDate`, or the request
+is a `400` (`"Expiration date must be after the effective date"`).
+
+- **POST** always checks it.
+- **PATCH checks it only when the request changes a date.** A date that is
+  omitted, or sent with its stored value, is not a change. So a policy already
+  stored with inverted or equal dates still accepts a PATCH of `status`, its
+  vehicles, or anything else, and is only held to the rule once one of its
+  dates moves.
+- When a PATCH changes one date, it is compared with the stored other one. The
+  policy row is locked for that comparison, so two concurrent single-date
+  PATCHes cannot each pass against a date the other is replacing.
 
 Both POST and PATCH additionally accept:
 
 - `vehicles` (optional array): vehicle objects as in the [Vehicles](#vehicles)
-  body fields, minus `policyId` (injected server-side).
+  body fields, minus `policyId` (injected server-side). Each may carry
+  `pre1981`; the [VIN rules](#vin-rules) apply to each.
 - `drivers` (optional array): each entry is either
   `{ "kind": "existing", "personId": string, "dlNumber"?: string, "rating"?: "rated"|"excluded", "sr22"?: boolean }`
   — reusing that person's `drivers` row if one already exists (in which case
@@ -313,6 +325,10 @@ link — the underlying `drivers`/`persons` rows are never deleted, since a
 person may be a client, an insured, or linked to another policy. The parent
 field update and both child replacements happen inside one transaction, so a
 validation failure (e.g. an unknown `personId`) rolls back the whole PATCH.
+
+Replace-all sends no vehicle ids, so an incoming vehicle is matched to a
+stored one **by VIN**: a VIN already on the policy counts as unchanged (see
+[VIN rules](#vin-rules)), any other VIN is new.
 
 Example response (`GET /policies/:id`, `POST /policies`, and
 `PATCH /policies/:id` all return this same detail shape):
@@ -363,14 +379,48 @@ below.
 | PATCH | `/vehicles/:id` | any | partial |
 | DELETE | `/vehicles/:id` | any (no admin restriction) | |
 
-Body fields: `policyId`, `vin` (unique per policy; exactly 17 characters,
-`A-Z`/`0-9` excluding `I`, `O`, `Q`, upcased on save — the same rule as
-`/vin-decode`, also applied to nested `vehicles` on `/policies`), `make`,
+Body fields: `policyId`, `vin` (unique per policy; see
+[VIN rules](#vin-rules)), `pre1981` (optional boolean, request-only), `make`,
 `model`, `year`,
 `garagingZip`, plus ten optional coverage limit strings: `coverageBi`,
 `coveragePd`, `coverageUmbi`, `coverageUmpd`, `coverageCdw`,
 `coverageMedpay`, `coverageColl`, `coverageComp`,
 `coverageRentalReimbursement`, `coverageTowing`.
+
+### VIN rules
+
+The same rules apply to `POST /vehicles`, `PATCH /vehicles/:id`, and nested
+`vehicles` on `POST /policies` and `PATCH /policies/:id`. A stored VIN is
+always trimmed and upcased.
+
+| `pre1981` | Accepted `vin` | Also required |
+|---|---|---|
+| omitted or `false` | exactly 17 characters, `A-Z`/`0-9` excluding `I`, `O`, `Q` (the `/vin-decode` rule) | |
+| `true` | 1 to 17 characters, `A-Z`/`0-9` (`I`, `O`, `Q` allowed) | `year` before 1981 |
+
+`pre1981` is the form's "This is a pre-1981 vehicle" checkbox: VINs were not
+standardised to 17 characters before model year 1981. It is **not stored and
+never returned** — it only selects the rule for this request. `pre1981: true`
+with a `year` of 1981 or later is a `400` whatever the VIN, so the flag cannot
+admit a short VIN on a modern vehicle. On `PATCH /vehicles/:id` the stored
+`year` is used when the request sends none.
+
+**The VIN is checked only when the request sets or changes it.** Rows written
+before these rules existed may hold a short or empty VIN, and they stay
+editable:
+
+- `PATCH /vehicles/:id` without `vin`, `year` or `pre1981` never checks the
+  VIN.
+- A `vin` equal to the stored one (ignoring case and surrounding spaces) is
+  unchanged: it is accepted and kept as stored, even if the rules above would
+  reject it. On `PATCH /policies/:id` "the stored one" is any vehicle already
+  on that policy with that VIN.
+- One exception: a vehicle whose stored `year` is before 1981 cannot move to
+  1981 or later while keeping a VIN that is not a standard 17-character one.
+
+Errors are `400`: `"A VIN is 17 characters"`, `"Invalid VIN"`,
+`"A pre-1981 VIN is 1 to 17 letters and digits"`,
+`"Only a vehicle with a model year before 1981 can be marked pre-1981"`.
 
 ## Policy Logs
 

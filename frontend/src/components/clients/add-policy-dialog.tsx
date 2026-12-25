@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   useForm,
   useFieldArray,
@@ -55,6 +55,7 @@ import { AddressFields } from '@/components/clients/address-fields'
 import { decodeVIN } from '@/api/vinDecoder'
 import { localTodayIsoDate } from '@/lib/policy-status'
 import { formatNameLastFirst } from '@/lib/person-name'
+import { VIN_STANDARD_YEAR, checkVin, normalizeVin } from '@/lib/vin'
 import {
   addressFormSchema,
   flattenAddress,
@@ -136,7 +137,7 @@ function CoverageSelect({
   )
 }
 
-const addPolicySchema = z
+const addPolicyFields = z
   .object({
     carrierId: z.string().min(1, 'Carrier is required'),
     policyNumber: z
@@ -162,14 +163,13 @@ const addPolicySchema = z
     }),
     vehicles: z.array(
       z.object({
-        // Empty or partial VINs are allowed - not every vehicle is fully
-        // identified at entry time.
-        vin: z
-          .string()
-          .trim()
-          .toUpperCase()
-          .length(17, 'A VIN is 17 characters')
-          .regex(/^[A-HJ-NPR-Z0-9]+$/, 'Invalid VIN'),
+        // Only capped here: whether a VIN is acceptable depends on the
+        // pre-1981 box, the year and the VIN already saved, so the rule
+        // itself is checkVin, applied in buildAddPolicySchema below.
+        vin: z.string().trim().toUpperCase().max(17, 'A VIN is 17 characters'),
+        // "This is a pre-1981 vehicle": allows a VIN shorter than 17
+        // characters, which is all a vehicle that old has.
+        pre1981: z.boolean(),
         make: z.string().trim().min(1, 'Make is required').max(100, 'Max 100 characters'),
         model: z.string().trim().min(1, 'Model is required').max(100, 'Max 100 characters'),
         year: z.string().trim().regex(/^\d{4}$/, 'Enter a 4-digit year'),
@@ -219,12 +219,56 @@ const addPolicySchema = z
       })
     ),
   })
-  .superRefine((values, ctx) => {
+
+export type AddPolicyFormValues = z.infer<typeof addPolicyFields>
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+// The cross-field rules, which mirror the server's: both apply to what this
+// save changes, so they need the policy as it is stored (`stored`, absent
+// when creating). A policy saved before the rules existed can hold an
+// inverted term or a partial VIN, and has to stay editable.
+function buildAddPolicySchema(
+  stored?: Pick<PolicyDetail, 'effectiveDate' | 'expirationDate' | 'vehicles'>
+) {
+  const storedByVin = new Map(
+    stored?.vehicles.map((vehicle) => [normalizeVin(vehicle.vin), vehicle])
+  )
+
+  return addPolicyFields.superRefine((values, ctx) => {
+    const { effectiveDate, expirationDate } = values
+    const datesChanged =
+      !stored ||
+      effectiveDate !== stored.effectiveDate ||
+      expirationDate !== stored.expirationDate
+    if (
+      datesChanged &&
+      ISO_DATE.test(effectiveDate) &&
+      ISO_DATE.test(expirationDate) &&
+      expirationDate <= effectiveDate
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expirationDate'],
+        message: 'Expiration date must be after the effective date',
+      })
+    }
+
     const vins = new Set<string>()
     values.vehicles.forEach((vehicle, index) => {
-      const vin = vehicle.vin.trim().toUpperCase()
-      // An empty (or shared partial) VIN isn't flagged as a duplicate - only
-      // a fully-entered VIN can meaningfully collide with another.
+      const vin = normalizeVin(vehicle.vin)
+      // NaN until the year field holds a year; its own rule reports that.
+      const year = /^\d{4}$/.test(vehicle.year) ? Number(vehicle.year) : NaN
+      const issue = checkVin({ vin, year, pre1981: vehicle.pre1981 }, storedByVin.get(vin))
+      if (issue) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['vehicles', index, issue.field],
+          message: issue.message,
+        })
+      }
+      // An empty VIN (only possible on a vehicle saved without one) isn't
+      // flagged as a duplicate - only an entered VIN can collide with another.
       if (!vin) return
       if (vins.has(vin)) {
         ctx.addIssue({
@@ -236,8 +280,7 @@ const addPolicySchema = z
       vins.add(vin)
     })
   })
-
-export type AddPolicyFormValues = z.infer<typeof addPolicySchema>
+}
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -327,6 +370,7 @@ function toFormValues({ client, existingDrivers, initial }: ToFormValuesArgs): A
     vehicles:
       initial?.vehicles.map((vehicle) => ({
         vin: vehicle.vin,
+        pre1981: vehicle.year < VIN_STANDARD_YEAR,
         make: vehicle.make,
         model: vehicle.model,
         year: String(vehicle.year),
@@ -400,6 +444,8 @@ function toBody(values: AddPolicyFormValues, clientId: string): CreatePolicyBody
     status: values.status,
     vehicles: values.vehicles.map((vehicle) => ({
       vin: vehicle.vin.trim().toUpperCase(),
+      // Request-only: tells the server which VIN rule to apply.
+      ...(vehicle.pre1981 ? { pre1981: true } : {}),
       make: vehicle.make.trim(),
       model: vehicle.model.trim(),
       year: Number(vehicle.year),
@@ -477,6 +523,7 @@ function VerifyVinButton({
 
 const EMPTY_VEHICLE_ROW = {
   vin: '',
+  pre1981: false,
   make: '',
   model: '',
   year: '',
@@ -530,9 +577,9 @@ export function AddPolicyForm({
     setValue,
     getValues,
     watch,
-    formState: { errors },
+    formState: { errors, isSubmitted },
   } = useForm<AddPolicyFormValues>({
-    resolver: zodResolver(addPolicySchema),
+    resolver: zodResolver(useMemo(() => buildAddPolicySchema(initial), [initial])),
     defaultValues: { ...toFormValues({ client, existingDrivers, initial }), ...initialValues },
   })
 
@@ -543,7 +590,11 @@ export function AddPolicyForm({
 
   const syncExpiration = (effectiveDate: string, term: string) => {
     if (term !== '' && /^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
-      setValue('expirationDate', addMonths(effectiveDate, Number(term)))
+      // Re-checked once the form has been submitted, so a date-order error
+      // on the expiration field doesn't outlive the date that caused it.
+      setValue('expirationDate', addMonths(effectiveDate, Number(term)), {
+        shouldValidate: isSubmitted,
+      })
     }
   }
 
@@ -619,6 +670,8 @@ export function AddPolicyForm({
               type="date"
               {...register('effectiveDate', {
                 onChange: (event) => syncExpiration(event.target.value, getValues('term')),
+                // The date-order error is shown on the expiration field.
+                deps: ['expirationDate'],
               })}
             />
             <FieldError errors={errors.effectiveDate ? [errors.effectiveDate] : undefined} />
@@ -814,6 +867,7 @@ export function AddPolicyForm({
                   onClick={() =>
                     vehicleFields.append({
                       vin: vehicle.vin,
+                      pre1981: vehicle.year < VIN_STANDARD_YEAR,
                       make: vehicle.make,
                       model: vehicle.model,
                       year: String(vehicle.year),
@@ -847,7 +901,11 @@ export function AddPolicyForm({
                   </Button>
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <Field data-invalid={!!errors.vehicles?.[index]?.vin}>
+                  <Field
+                    data-invalid={
+                      !!errors.vehicles?.[index]?.vin || !!errors.vehicles?.[index]?.pre1981
+                    }
+                  >
                     <FieldLabel htmlFor={`add-policy-vehicle-${index}-vin`}>VIN</FieldLabel>
                     <div className="flex gap-2">
                       <Input
@@ -856,10 +914,21 @@ export function AddPolicyForm({
                       />
                       <VerifyVinButton index={index} watch={watch} setValue={setValue} />
                     </div>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        {...register(`vehicles.${index}.pre1981`, {
+                          // The box decides which rule the VIN is held to.
+                          deps: [`vehicles.${index}.vin`],
+                        })}
+                      />
+                      This is a pre-1981 vehicle
+                    </label>
                     <FieldError
-                      errors={
-                        errors.vehicles?.[index]?.vin ? [errors.vehicles[index]?.vin] : undefined
-                      }
+                      errors={[
+                        errors.vehicles?.[index]?.vin,
+                        errors.vehicles?.[index]?.pre1981,
+                      ].filter((error) => error !== undefined)}
                     />
                   </Field>
                   <Field data-invalid={!!errors.vehicles?.[index]?.year}>
@@ -867,7 +936,10 @@ export function AddPolicyForm({
                     <Input
                       id={`add-policy-vehicle-${index}-year`}
                       inputMode="numeric"
-                      {...register(`vehicles.${index}.year`)}
+                      {...register(`vehicles.${index}.year`, {
+                        // The pre-1981 box is only valid for a year before 1981.
+                        deps: [`vehicles.${index}.pre1981`, `vehicles.${index}.vin`],
+                      })}
                     />
                     <FieldError
                       errors={

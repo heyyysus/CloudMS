@@ -7,7 +7,7 @@ import * as schema from "./schema"
 // The API and the test suite run as the non-superuser `app` role
 // (DATABASE_URL) so a missed authorization check can't reach data a
 // row-level-security policy would otherwise block (see rls.ts). `adminDb`
-// (DATABASE_ADMIN_URL) is the owner role, reserved for schema push, role
+// (DATABASE_ADMIN_URL) is the owner role, reserved for migrations, role
 // grants, seed/bootstrap, and the reminder planner/dispatcher - they have no
 // request and therefore no request-scoped org context to set `app.org_id`
 // for, so their own org-scoped joins are what prevents cross-tenant reads,

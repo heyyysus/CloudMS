@@ -1,5 +1,6 @@
 import "dotenv/config"
 import { sql } from "drizzle-orm"
+import { takeBootLock } from "./bootLock"
 import { adminDb } from "./pools"
 
 // Isolation layer 2 (docs/multitenancy.md): even a repository call that
@@ -13,7 +14,7 @@ import { adminDb } from "./pools"
 // restores today's behavior.
 //
 // Every statement here is idempotent, so this is safe to run after every
-// db:push, including the first one.
+// db:migrate, including the first one.
 
 // The 21 tenant tables, listed literally rather than discovered by
 // reflection so adding a table is a visible edit here, not something that
@@ -96,6 +97,7 @@ async function assertTableListComplete(
 
 async function main() {
   await adminDb.transaction(async (tx) => {
+    await takeBootLock(tx)
     await assertTableListComplete(tx)
     for (const table of TENANT_TABLES) {
       await applyTenantTablePolicy(tx, table)

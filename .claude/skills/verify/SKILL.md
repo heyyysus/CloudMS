@@ -7,6 +7,7 @@ description: Build, run, and drive CloudMS (backend Express + frontend Vite) to 
 
 ## Prerequisites
 - Postgres runs via `docker compose` (container `cloudms-db-1`); backend `.env` points at it.
+- Schema: `cd backend && npm run db:migrate` applies the checked-in migrations in `backend/drizzle` (plus the `app` role and RLS). If your branch adds a migration, run it against your own database, not the shared one (see `CLAUDE.md`).
 - Reset to known data: `cd backend && npm run db:seed` (wipes everything; seeds one admin user, one client "John Doe" with 1 policy, 2 vehicles, 3 drivers, carrier Progressive).
 
 ## Launch

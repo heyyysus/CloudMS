@@ -85,6 +85,22 @@ to every issue or PR that fixes a defect.
 2. **Root cause**: name the line and the reason, not the symptom.
 3. **Fix**, and show the reproduction now passes.
 
+## Live QA before merge
+
+**Rule: a product change is not merged until it has been live-tested at the
+base and at the head.** Live means a running server and real requests with a
+signed-in session, not `vitest`. Passing CI does not replace it.
+
+| | on the base | on the head |
+|---|---|---|
+| fix | the bug reproduces | the same requests now behave correctly |
+| feature | the behaviour is absent | the feature works end to end |
+
+- Say in the PR what was run and what came back, for both sides.
+- If the base does not show the bug, stop and say so.
+- Docs-only and pipeline-only changes are exempt.
+- The `verify` and `test-agent` skills cover how to boot and sign in.
+
 ## Multi-tenancy
 
 Every repository function takes `orgId` as its first argument, and filters by
@@ -136,18 +152,24 @@ agent. A worktree gives you isolated *files*, not an isolated database.
 - **Never `docker compose down`, `stop`, or `restart db`.**
 - `npx tsx src/db/bootstrap.ts` (`npm run db:bootstrap`) is insert-if-absent
   and idempotent, so it is safe to run against the shared database; say in
-  your summary that you ran it. `npm run db:push` is **not** safe against the
-  shared database — it applies whatever destructive DDL is needed to make the
-  schema match `schema.ts` on whatever database `DATABASE_ADMIN_URL` points
-  at, with no confirmation prompt. Only run it against your own database (see
-  below).
+  your summary that you ran it.
+- `npm run db:migrate` applies the checked-in SQL in `backend/drizzle` that
+  the database has not run yet, with no prompt. With `main`'s migrations it is
+  safe against the shared database. A migration your branch adds is **not**:
+  it changes the schema under every other agent's test run, and nothing
+  reverts it if the branch is dropped. Apply an unmerged migration only to
+  your own database (see below).
+- A `schema.ts` change needs `npm run db:generate`, with `backend/drizzle`
+  committed alongside it; `npm test` fails otherwise. Never edit a merged
+  migration. Two branches that each add one conflict in
+  `backend/drizzle/meta`: the second to merge regenerates its own.
 - In tests, use `TestContext` from `src/routes/testHelpers.ts`. Its fixtures
   carry random unique suffixes precisely so parallel runs don't collide, and
   `ctx.cleanup()` deletes only rows that context created. Never truncate a
   table and never assert on a global row count — both break under concurrency.
 - For anything genuinely destructive (seeding, a reset, a schema experiment,
-  or running `db:push`), **make your own database** rather than using the
-  shared one. Inline `DATABASE_ADMIN_URL`/`DATABASE_URL` override
+  or applying an unmerged migration), **make your own database** rather than
+  using the shared one. Inline `DATABASE_ADMIN_URL`/`DATABASE_URL` override
   `backend/.env`, since `dotenv` does not clobber variables already present in
   the environment:
 
@@ -156,7 +178,7 @@ agent. A worktree gives you isolated *files*, not an isolated database.
   cd backend
   export DATABASE_ADMIN_URL=postgresql://postgres:password@localhost:5433/myapp_<agent>
   export DATABASE_URL=postgresql://app:password@localhost:5433/myapp_<agent>
-  npm run db:push
+  npm run db:migrate
   npm run db:bootstrap
   npx vitest run
   ```
@@ -197,6 +219,15 @@ authenticated user and does fire the workflows.
   no-event push takes a human closing and reopening the PR.
 - `agent-pr-review.yml` also skips `[bot]` actors on purpose, so a bot push
   would not retrigger review even if it did emit events.
+
+### When an agent may push and open a PR
+
+**Rule: being told to implement a feature or fix an issue is permission to
+commit, push and open the PR for it.** No separate ask is needed.
+
+- Commit and push as progress is made on an approved fix or feature.
+- Open the PR when the work is ready for review.
+- Merging still takes its own ask.
 
 ### No attribution in commits or PRs
 

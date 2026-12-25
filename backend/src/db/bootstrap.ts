@@ -4,7 +4,7 @@ import { ensurePlatformOwner } from "./platformOwner"
 import { users } from "./schema"
 import { AUTOMATION_USER_EMAIL } from "../jobs/automationUser"
 
-// Runs at container start (see Dockerfile CMD), after db:push and roles.ts,
+// Runs at container start (see Dockerfile CMD), after migrate.ts and roles.ts,
 // before the server boots. Unlike db:seed this is safe against live data:
 // every insert below is insert-if-absent. Runs on adminDb since the app role
 // has no reason to write these baseline rows itself.

@@ -80,6 +80,11 @@ Cloud CMS is an API, not static content, so nothing should be cached.
 
 This ensures every request passes through to the origin untouched.
 
+The origin also says what may be cached, for a zone without this rule: the API
+sends `no-store`, nginx sends `no-cache` for pages, and only the hashed files in
+`/assets/` may be kept. Copies cached before those headers existed stay until
+they expire: **Caching → Configuration → Purge Everything** clears them.
+
 ## 7. Verify
 
 ```bash

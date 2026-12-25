@@ -85,6 +85,22 @@ to every issue or PR that fixes a defect.
 2. **Root cause**: name the line and the reason, not the symptom.
 3. **Fix**, and show the reproduction now passes.
 
+## Live QA before merge
+
+**Rule: a product change is not merged until it has been live-tested at the
+base and at the head.** Live means a running server and real requests with a
+signed-in session, not `vitest`. Passing CI does not replace it.
+
+| | on the base | on the head |
+|---|---|---|
+| fix | the bug reproduces | the same requests now behave correctly |
+| feature | the behaviour is absent | the feature works end to end |
+
+- Say in the PR what was run and what came back, for both sides.
+- If the base does not show the bug, stop and say so.
+- Docs-only and pipeline-only changes are exempt.
+- The `verify` and `test-agent` skills cover how to boot and sign in.
+
 ## Multi-tenancy
 
 Every repository function takes `orgId` as its first argument, and filters by

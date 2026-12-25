@@ -136,18 +136,24 @@ agent. A worktree gives you isolated *files*, not an isolated database.
 - **Never `docker compose down`, `stop`, or `restart db`.**
 - `npx tsx src/db/bootstrap.ts` (`npm run db:bootstrap`) is insert-if-absent
   and idempotent, so it is safe to run against the shared database; say in
-  your summary that you ran it. `npm run db:push` is **not** safe against the
-  shared database — it applies whatever destructive DDL is needed to make the
-  schema match `schema.ts` on whatever database `DATABASE_ADMIN_URL` points
-  at, with no confirmation prompt. Only run it against your own database (see
-  below).
+  your summary that you ran it.
+- `npm run db:migrate` applies the checked-in SQL in `backend/drizzle` that
+  the database has not run yet, with no prompt. With `main`'s migrations it is
+  safe against the shared database. A migration your branch adds is **not**:
+  it changes the schema under every other agent's test run, and nothing
+  reverts it if the branch is dropped. Apply an unmerged migration only to
+  your own database (see below).
+- A `schema.ts` change needs `npm run db:generate`, with `backend/drizzle`
+  committed alongside it; `npm test` fails otherwise. Never edit a merged
+  migration. Two branches that each add one conflict in
+  `backend/drizzle/meta`: the second to merge regenerates its own.
 - In tests, use `TestContext` from `src/routes/testHelpers.ts`. Its fixtures
   carry random unique suffixes precisely so parallel runs don't collide, and
   `ctx.cleanup()` deletes only rows that context created. Never truncate a
   table and never assert on a global row count — both break under concurrency.
 - For anything genuinely destructive (seeding, a reset, a schema experiment,
-  or running `db:push`), **make your own database** rather than using the
-  shared one. Inline `DATABASE_ADMIN_URL`/`DATABASE_URL` override
+  or applying an unmerged migration), **make your own database** rather than
+  using the shared one. Inline `DATABASE_ADMIN_URL`/`DATABASE_URL` override
   `backend/.env`, since `dotenv` does not clobber variables already present in
   the environment:
 
@@ -156,7 +162,7 @@ agent. A worktree gives you isolated *files*, not an isolated database.
   cd backend
   export DATABASE_ADMIN_URL=postgresql://postgres:password@localhost:5433/myapp_<agent>
   export DATABASE_URL=postgresql://app:password@localhost:5433/myapp_<agent>
-  npm run db:push
+  npm run db:migrate
   npm run db:bootstrap
   npx vitest run
   ```

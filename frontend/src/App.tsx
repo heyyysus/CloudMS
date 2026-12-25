@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { AuthProvider } from './auth/AuthContext'
@@ -6,6 +6,7 @@ import { RequireAuth } from './auth/RequireAuth'
 import { RequirePlatformOwner } from './auth/RequirePlatformOwner'
 import { RequireRole } from './auth/RequireRole'
 import { AppLayout } from './components/layout/app-layout'
+import { Skeleton } from './components/ui/skeleton'
 import { ToastProvider } from './components/ui/toast'
 import { createQueryClient } from './lib/query-client'
 import Admin from './pages/Admin'
@@ -19,7 +20,9 @@ import ManageCarriers from './pages/ManageCarriers'
 import ManageUsers from './pages/ManageUsers'
 import Platform from './pages/Platform'
 import SelectOrg from './pages/SelectOrg'
-import TrustAccounting from './pages/TrustAccounting'
+
+// Loaded on demand: it is the only page that needs the charting library.
+const TrustAccounting = lazy(() => import('./pages/TrustAccounting'))
 
 function App() {
   const [queryClient] = useState(() => createQueryClient())
@@ -46,7 +49,14 @@ function App() {
                     <Route path="/admin/carriers" element={<ManageCarriers />} />
                     <Route path="/admin/correspondence" element={<CorrespondenceTemplates />} />
                     <Route path="/admin/reminders" element={<ReminderRules />} />
-                    <Route path="/admin/trust-accounting" element={<TrustAccounting />} />
+                    <Route
+                      path="/admin/trust-accounting"
+                      element={
+                        <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+                          <TrustAccounting />
+                        </Suspense>
+                      }
+                    />
                   </Route>
                 </Route>
               </Route>

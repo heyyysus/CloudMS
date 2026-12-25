@@ -83,6 +83,13 @@ describe("GET /trust-report/*", () => {
       in: "0.00",
       out: "0.00",
     })
+
+    // The entry carries the same local day, so a list of entries agrees with
+    // the bucket it was counted in.
+    const entries = await request(app)
+      .get("/trust-report/entries?range=all-time")
+      .set("Cookie", cookie)
+    expect(entries.body.rows[0].entryDate).toBe("2026-01-31")
   })
 
   it("excludes a voided payment and the reversal that cancels it, from all three endpoints", async () => {

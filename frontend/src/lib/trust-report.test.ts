@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { formatBucketLabel, formatBucketTick, parseTrustReportRange } from './trust-report'
+import {
+  formatBucketLabel,
+  formatBucketTick,
+  parseTrustEntriesView,
+  parseTrustReportRange,
+} from './trust-report'
 
 describe('parseTrustReportRange', () => {
   it('keeps a known range', () => {
@@ -9,6 +14,30 @@ describe('parseTrustReportRange', () => {
   it('falls back to this month when the range is missing or unknown', () => {
     expect(parseTrustReportRange(null)).toBe('this-month')
     expect(parseTrustReportRange('last-decade')).toBe('this-month')
+  })
+})
+
+describe('parseTrustEntriesView', () => {
+  it('reads every filter and the page', () => {
+    const params = new URLSearchParams(
+      'entryType=carrier_sweep&itemType=endorsement_sweep&carrierId=abc&page=3'
+    )
+    expect(parseTrustEntriesView(params)).toEqual({
+      entryType: 'carrier_sweep',
+      itemType: 'endorsement_sweep',
+      carrierId: 'abc',
+      page: 3,
+    })
+  })
+
+  it('drops unknown filters', () => {
+    expect(parseTrustEntriesView(new URLSearchParams('entryType=x&itemType=y&carrierId='))).toEqual({
+      page: 1,
+    })
+  })
+
+  it.each(['0', '-2', '1.5', 'abc', ''])('reads page=%s as the first page', (page) => {
+    expect(parseTrustEntriesView(new URLSearchParams({ page })).page).toBe(1)
   })
 })
 

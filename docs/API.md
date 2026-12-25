@@ -802,7 +802,8 @@ only entries inside the range.
 
 `entries` accepts `limit` (default 50, max 200) and `offset` (default 0), plus
 optional `entryType`, `itemType` (an invoice item type, e.g.
-`new_business_sweep`), and `carrierId` filters. Each entry adds `clientId`,
+`new_business_sweep`), and `carrierId` filters. Each entry adds `entryDate`
+(`createdAt` as a `YYYY-MM-DD` date in the organization's time zone), `clientId`,
 `clientName`, `policyId`, `policyNumber`, `carrierId`/`carrierName` (sweep
 entries only), and `itemType` (null for `payment_received`) to the ledger
 row's own fields. `total` counts every match, even when `offset` is past the

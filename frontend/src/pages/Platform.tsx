@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { ArrowLeft, LogOut } from 'lucide-react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -11,14 +11,23 @@ import {
   type CreateOrganizationFn,
   type CreateOrganizationResult,
   type ListOrganizationsFn,
+  type OrganizationListItem,
 } from '@/api/organizations'
+import { useAuth } from '@/auth/AuthContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SubmitButton } from '@/components/ui/submit-button'
 import { useToast } from '@/components/ui/toast'
+import { saveTabs } from '@/lib/client-tabs-storage'
 
 const createOrgFormSchema = z.object({
   name: z.string().trim().min(1, 'Required').max(150, 'Max 150 characters'),
@@ -43,6 +52,8 @@ function Platform({
   listOrganizationsFn = listOrganizations,
   createOrganizationFn = createOrganization,
 }: PlatformProps) {
+  const { user, setOrg } = useAuth()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const toast = useToast()
 
@@ -77,8 +88,25 @@ function Platform({
         )
       }
       reset()
+      if (result.admin.id === user?.id) void openOwnOrg(result.organization)
     },
   })
+
+  // An owner who seated themselves goes straight into the new organization.
+  // Binding the session also refreshes `memberships`, which was read before
+  // this organization existed.
+  async function openOwnOrg(organization: OrganizationListItem) {
+    try {
+      await setOrg(organization.id)
+      queryClient.clear()
+      saveTabs([])
+      navigate('/home')
+    } catch {
+      toast.error(
+        `${organization.name} was created but couldn't be opened. Reload, then choose Back to app.`
+      )
+    }
+  }
 
   return (
     <div className="mx-auto flex min-h-svh max-w-3xl flex-col gap-6 p-6">
@@ -171,6 +199,7 @@ function Platform({
                     placeholder="admin@example.com"
                     {...register('adminEmail')}
                   />
+                  <FieldDescription>Use your own email to work in it yourself.</FieldDescription>
                   <FieldError errors={errors.adminEmail ? [errors.adminEmail] : undefined} />
                 </Field>
                 <Field data-invalid={!!errors.adminName}>

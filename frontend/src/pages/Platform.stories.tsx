@@ -1,14 +1,37 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes } from 'react-router'
 import { expect, fn, screen, userEvent, waitFor, within } from 'storybook/test'
 import Platform from './Platform'
 import { ApiError } from '@/api/client'
+import type { User } from '@/api/auth'
 import type { CreateOrganizationResult, OrganizationListItem } from '@/api/organizations'
+import { AuthContext, type AuthContextValue } from '@/auth/auth-context'
 import { ToastProvider } from '@/components/ui/toast'
 
 const acme: OrganizationListItem = { id: 'org-1', name: 'Acme Insurance', slug: 'acme' }
 const beacon: OrganizationListItem = { id: 'org-2', name: 'Beacon Agency', slug: 'beacon' }
+
+const owner: User = {
+  id: 'usr-1',
+  email: 'owner@acme.test',
+  name: 'Olive Owner',
+  isPlatformOwner: true,
+  avatarVersion: null,
+}
+
+function auth(overrides: Partial<AuthContextValue> = {}): AuthContextValue {
+  return {
+    user: owner,
+    org: null,
+    memberships: [],
+    role: null,
+    loading: false,
+    setMe: fn(),
+    setOrg: fn(async () => {}),
+    ...overrides,
+  }
+}
 
 function createTestQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -42,13 +65,18 @@ const meta = {
     createOrganizationFn: fn(async () => createResult()),
   },
   decorators: [
-    (Story) => (
+    (Story, { parameters }) => (
       <QueryClientProvider client={createTestQueryClient()}>
-        <ToastProvider>
-          <MemoryRouter initialEntries={['/platform']}>
-            <Story />
-          </MemoryRouter>
-        </ToastProvider>
+        <AuthContext.Provider value={(parameters.auth as AuthContextValue) ?? auth()}>
+          <ToastProvider>
+            <MemoryRouter initialEntries={['/platform']}>
+              <Routes>
+                <Route path="/platform" element={<Story />} />
+                <Route path="/home" element={<p>home page</p>} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </AuthContext.Provider>
       </QueryClientProvider>
     ),
   ],
@@ -85,7 +113,8 @@ export const LoadError: Story = {
 }
 
 export const CreateSucceeds: Story = {
-  play: async ({ canvasElement, args }) => {
+  parameters: { auth: auth() },
+  play: async ({ canvasElement, args, parameters }) => {
     await screen.findByText('Acme Insurance')
     await fillForm(canvasElement, {
       name: 'New Org',
@@ -104,6 +133,45 @@ export const CreateSucceeds: Story = {
     await waitFor(() =>
       expect(within(canvasElement).getByLabelText('Organization name')).toHaveValue('')
     )
+    // Someone else is the admin, so the owner's own session must not move.
+    await expect((parameters.auth as AuthContextValue).setOrg).not.toHaveBeenCalled()
+  },
+}
+
+const seatsOwner = fn(async () => ({
+  ...createResult(),
+  admin: { id: owner.id, email: owner.email, name: owner.name, role: 'admin' as const },
+}))
+
+export const SeatingYourselfOpensTheOrg: Story = {
+  args: { createOrganizationFn: seatsOwner },
+  parameters: { auth: auth() },
+  play: async ({ canvasElement, parameters }) => {
+    await screen.findByText('Acme Insurance')
+    await fillForm(canvasElement, { name: 'New Org', slug: 'new-org', adminEmail: owner.email })
+
+    await expect(await within(canvasElement).findByText('home page')).toBeInTheDocument()
+    await expect((parameters.auth as AuthContextValue).setOrg).toHaveBeenCalledWith('org-3')
+  },
+}
+
+export const SeatingYourselfButOpenFails: Story = {
+  args: { createOrganizationFn: seatsOwner },
+  parameters: {
+    auth: auth({
+      setOrg: fn(async () => {
+        throw new Error('nope')
+      }),
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    await screen.findByText('Acme Insurance')
+    await fillForm(canvasElement, { name: 'New Org', slug: 'new-org', adminEmail: owner.email })
+
+    await expect(
+      await screen.findByText(/New Org was created but couldn't be opened/)
+    ).toBeInTheDocument()
+    await expect(within(canvasElement).queryByText('home page')).not.toBeInTheDocument()
   },
 }
 

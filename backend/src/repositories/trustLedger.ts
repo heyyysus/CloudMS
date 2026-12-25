@@ -295,6 +295,9 @@ export interface TrustReportEntriesFilter {
 export interface TrustReportEntry {
   id: string
   createdAt: Date
+  // createdAt as a YYYY-MM-DD date in the org's time zone, the same day the
+  // range and the series put this entry on.
+  entryDate: string
   entryType: TrustLedgerEntryType
   direction: TrustLedgerDirection
   amount: string
@@ -333,6 +336,7 @@ export async function getTrustReportEntries(
     .select({
       id: trustLedger.id,
       createdAt: trustLedger.createdAt,
+      entryDate: isoDate(localCreatedAt()),
       entryType: trustLedger.entryType,
       direction: trustLedger.direction,
       amount: trustLedger.amount,

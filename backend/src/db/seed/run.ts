@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm"
+import { ensureBaselineUsers } from "../baselineUsers"
 import { adminDb as db } from "../index"
 import {
   autoPolicies,
@@ -84,6 +85,10 @@ export async function seed(): Promise<void> {
     "POL2"
   )
   await seedWelcomeTemplate(secondOrg.id)
+
+  // wipe() deleted what db:bootstrap created. After seedUsers, which inserts
+  // PLATFORM_OWNER_EMAIL itself, so this only has to flag that row.
+  await ensureBaselineUsers()
 
   const [[org], [om], [u], [c], [p], [cl], [ap], [v], [pd], [pl], [inv], [ii], [pay], [rc], [tl]] =
     await Promise.all([

@@ -77,7 +77,8 @@ async function recordedMigrations(url: string): Promise<number> {
 // code is the one `&&` in the Dockerfile CMD acts on.
 function runStep(
   step: "extensions" | "migrate" | "roles" | "rls" | "seed",
-  url: string
+  url: string,
+  env: Record<string, string> = {}
 ): Promise<{ code: number; output: string }> {
   const appUrl = new URL(process.env.DATABASE_URL!)
   appUrl.pathname = new URL(url).pathname
@@ -85,7 +86,7 @@ function runStep(
     execFile(
       process.execPath,
       ["-r", "ts-node/register/transpile-only", path.resolve(__dirname, `${step}.ts`)],
-      { env: { ...process.env, DATABASE_ADMIN_URL: url, DATABASE_URL: appUrl.toString() } },
+      { env: { ...process.env, ...env, DATABASE_ADMIN_URL: url, DATABASE_URL: appUrl.toString() } },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1
         resolve({ code, output: stdout + stderr })
@@ -296,7 +297,7 @@ describe("db:seed", { timeout: 60_000 }, () => {
     const url = await freshDatabase({ extensions: false })
     expect((await runBootChain(url)).code).toBe(0)
 
-    const result = await runStep("seed", url)
+    const result = await runStep("seed", url, { PLATFORM_OWNER_EMAIL: "owner@example.com" })
     expect(result.code, result.output).toBe(0)
 
     await withClient(url, async (client) => {
@@ -316,6 +317,15 @@ describe("db:seed", { timeout: 60_000 }, () => {
         )
         expect(old.rows[0].n, table).toBeGreaterThan(0)
       }
+      // The wipe deletes what db:bootstrap created; the seed has to put it back.
+      const baseline = await client.query(
+        `select email, is_platform_owner, is_active from users
+         where email in ('automation@cloudms.local', 'owner@example.com') order by email`
+      )
+      expect(baseline.rows).toEqual([
+        { email: "automation@cloudms.local", is_platform_owner: false, is_active: false },
+        { email: "owner@example.com", is_platform_owner: true, is_active: true },
+      ])
     })
   })
 })

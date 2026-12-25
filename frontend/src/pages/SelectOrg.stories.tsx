@@ -7,7 +7,13 @@ import { AuthContext, type AuthContextValue } from '@/auth/auth-context'
 import { ToastProvider } from '@/components/ui/toast'
 import type { Membership, Org, User } from '@/api/auth'
 
-const user: User = { id: 'usr-1', email: 'jane@acme.test', name: 'Jane Doe', avatarVersion: null }
+const user: User = {
+  id: 'usr-1',
+  email: 'jane@acme.test',
+  name: 'Jane Doe',
+  isPlatformOwner: false,
+  avatarVersion: null,
+}
 
 const memberships: Membership[] = [
   { orgId: 'org-1', name: 'Acme Insurance', slug: 'acme', role: 'admin' },
@@ -46,6 +52,8 @@ const meta = {
                 <Route path="/select-org" element={<Story />} />
                 <Route path="/login" element={<p>login page</p>} />
                 <Route path="/home" element={<p>home page</p>} />
+                <Route path="/platform" element={<p>platform page</p>} />
+                <Route path="/logout" element={<p>logout page</p>} />
               </Routes>
             </MemoryRouter>
           </ToastProvider>
@@ -110,12 +118,40 @@ export const RedirectsHomeWhenOrgAlreadyActive: Story = {
   },
 }
 
-// The backend binds a single-membership user at login, so the picker has
-// nothing to ask and the page bounces straight to /home.
-export const RedirectsHomeWithOneMembership: Story = {
+// A membership gained after login leaves the session unbound. Redirecting to
+// /home here would loop, because RequireAuth sends an unbound session back.
+export const OneMembershipIsSelectable: Story = {
   parameters: { auth: auth({ memberships: [memberships[0]] }) },
+  play: async ({ canvasElement, parameters }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Acme Insurance/ }))
+
+    const value = parameters.auth as AuthContextValue
+    await expect(value.setOrg).toHaveBeenCalledWith('org-1')
+    await expect(await canvas.findByText('home page')).toBeInTheDocument()
+  },
+}
+
+export const PlatformOwnerWithNoOrgs: Story = {
+  parameters: { auth: auth({ user: { ...user, isPlatformOwner: true }, memberships: [] }) },
   play: async ({ canvasElement }) => {
-    await expect(await within(canvasElement).findByText('home page')).toBeInTheDocument()
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('link', { name: 'Log out' })).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('link', { name: 'Create an organization' }))
+    await expect(await canvas.findByText('platform page')).toBeInTheDocument()
+  },
+}
+
+export const MemberWithNoOrgs: Story = {
+  parameters: { auth: auth({ memberships: [] }) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/Ask an admin for an invite/)).toBeInTheDocument()
+    await expect(
+      canvas.queryByRole('link', { name: 'Create an organization' })
+    ).not.toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('link', { name: 'Log out' }))
+    await expect(await canvas.findByText('logout page')).toBeInTheDocument()
   },
 }
 

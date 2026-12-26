@@ -11,11 +11,15 @@ import { getInvoices } from '@/api/invoices'
 import { getPaymentsByPolicy } from '@/api/payments'
 
 // Date/time (fits "MM/DD/YYYY - hh:mmpm") | type (fits "Payment void") |
-// reference (the per-org "Invoice #10"; payment rows still show the opaque
-// payment id, which has no per-org number of its own) | description (the only column
-// that grows) | charge | credit | balance | action (the Pay button).
+// reference (the per-org "Invoice #10" or "Receipt #10", up to 5 digits) |
+// description (the only column that grows) | charge | credit | balance |
+// action (the Pay button).
+//
+// The min width is the sum of the columns, gaps and padding. Below it the list
+// scrolls sideways; without it the description shrinks to nothing and its text
+// runs under the charge.
 const LEDGER_GRID =
-  'grid grid-cols-[11rem_6rem_7rem_minmax(0,1fr)_6rem_6rem_6rem_3.5rem] items-center gap-x-3 px-2'
+  'grid min-w-[58.75rem] grid-cols-[11rem_6rem_7.5rem_minmax(6.5rem,1fr)_6rem_6rem_6rem_3.5rem] items-center gap-x-3 px-2'
 
 interface PolicyLedgerProps {
   clientId: string
@@ -115,7 +119,9 @@ export function PolicyLedger({
             {rows.length === 0 ? (
               <p className="text-sm text-muted-foreground">No accounting activity for this policy.</p>
             ) : (
-              <div className={cn(RECORD_LIST_CONTAINER, 'overflow-x-auto font-mono')}>
+              // contain-inline-size keeps the rows' min width from widening the
+              // page itself, so only this list scrolls.
+              <div className={cn(RECORD_LIST_CONTAINER, 'overflow-x-auto font-mono contain-inline-size')}>
                 <div className={cn(LEDGER_GRID, RECORD_LIST_HEADER)}>
                   <span>Date</span>
                   <span>Type</span>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildPolicyLedger, summarizeLedger } from './policy-ledger'
-import type { Invoice, InvoicePayment } from '@/api/invoices'
+import type { Invoice } from '@/api/invoices'
+import type { PolicyPayment } from '@/api/payments'
 
 function makeInvoice(overrides: Partial<Invoice> = {}): Invoice {
   return {
@@ -35,7 +36,7 @@ function makeInvoice(overrides: Partial<Invoice> = {}): Invoice {
   }
 }
 
-function makePayment(overrides: Partial<InvoicePayment> = {}): InvoicePayment {
+function makePayment(overrides: Partial<PolicyPayment> = {}): PolicyPayment {
   return {
     id: '1',
     invoiceId: '1',
@@ -50,6 +51,7 @@ function makePayment(overrides: Partial<InvoicePayment> = {}): InvoicePayment {
     voidedBy: null,
     voidReason: null,
     createdAt: '2026-01-02T00:00:00.000Z',
+    receipt: { receiptNumber: 12 },
     ...overrides,
   }
 }
@@ -78,6 +80,15 @@ describe('buildPolicyLedger', () => {
       [makePayment({ amountApplied: '40.00' })]
     )
     expect(rows.map((r) => r.balanceCents)).toEqual([10000, 6000])
+  })
+
+  it('references a payment and its void by receipt number, never by row id', () => {
+    const id = 'zG0al6km8guAlxPTxl-lSA'
+    const rows = buildPolicyLedger([], [makePayment({ id, voidedAt: '2026-01-03T00:00:00.000Z' })])
+    expect(rows.map((r) => r.reference)).toEqual(['Receipt #12', 'Receipt #12'])
+
+    const [withoutReceipt] = buildPolicyLedger([], [makePayment({ id, receipt: null })])
+    expect(withoutReceipt.reference).toBe('Payment')
   })
 
   it('closes the balance to zero when payments cover the invoice total', () => {

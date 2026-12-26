@@ -1,5 +1,5 @@
 import { request } from './client'
-import type { InvoicePayment, PaymentMethod } from './invoices'
+import type { InvoicePayment, InvoiceReceipt, PaymentMethod } from './invoices'
 
 export interface Payment {
   id: string
@@ -59,6 +59,12 @@ export function voidPayment(id: string, body: VoidPaymentBody = {}): Promise<Inv
   return request(`/payments/${id}/void`, { method: 'POST', body: JSON.stringify(body) })
 }
 
-export function getPaymentsByPolicy(policyId: string, signal?: AbortSignal): Promise<InvoicePayment[]> {
+// List-row shape (GET /payments?policyId=): each payment with the receipt it
+// minted. Payments have no per-org number, so the receipt's is the one to show.
+export interface PolicyPayment extends InvoicePayment {
+  receipt: Pick<InvoiceReceipt, 'receiptNumber'> | null
+}
+
+export function getPaymentsByPolicy(policyId: string, signal?: AbortSignal): Promise<PolicyPayment[]> {
   return request(`/payments?policyId=${policyId}`, { signal })
 }

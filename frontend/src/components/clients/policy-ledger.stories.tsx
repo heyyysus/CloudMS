@@ -5,7 +5,7 @@ import { PolicyLedger } from './policy-ledger'
 import { ApiError } from '@/api/client'
 import type { Carrier } from '@/api/carriers'
 import type { Invoice } from '@/api/invoices'
-import type { InvoicePayment } from '@/api/invoices'
+import type { PolicyPayment } from '@/api/payments'
 
 const carrier: Carrier = {
   id: '7',
@@ -75,8 +75,10 @@ const otherPolicyInvoice: Invoice = {
   amountPaid: '0.00',
 }
 
-const payment: InvoicePayment = {
-  id: '5',
+// Row ids are 22 opaque characters, so the fixtures are too: a short id here
+// hides a layout that can't fit a real one.
+const payment: PolicyPayment = {
+  id: 'zG0al6km8guAlxPTxl-lSA',
   invoiceId: '10',
   policyId: '900',
   clientId: '155',
@@ -89,10 +91,11 @@ const payment: InvoicePayment = {
   voidedBy: null,
   voidReason: null,
   createdAt: '2026-07-02T17:48:07.653Z',
+  receipt: { receiptNumber: 5 },
 }
 
-const voidedPayment: InvoicePayment = {
-  id: '6',
+const voidedPayment: PolicyPayment = {
+  id: 'lPBf2TpisGxhLDnfRu3tQA',
   invoiceId: '10',
   policyId: '900',
   clientId: '155',
@@ -105,6 +108,7 @@ const voidedPayment: InvoicePayment = {
   voidedBy: '2',
   voidReason: 'Deposited to the wrong invoice',
   createdAt: '2026-07-03T00:00:00.000Z',
+  receipt: { receiptNumber: 6 },
 }
 
 function createTestQueryClient() {
@@ -139,7 +143,7 @@ export const RunningBalance: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     await expect(await canvas.findByText('Invoice #10')).toBeInTheDocument()
-    await expect(canvas.getByText('Payment #5')).toBeInTheDocument()
+    await expect(canvas.getByText('Receipt #5')).toBeInTheDocument()
 
     // Charged 100, paid 40, so 60 due - shown in the header and as the final
     // running balance in the table.
@@ -182,7 +186,7 @@ export const VoidedPayment: Story = {
     const canvas = within(canvasElement)
     // The voided payment produces two rows sharing the same reference: the
     // original (zeroed out) and the `*_void` correction.
-    await expect(await canvas.findAllByText('Payment #6')).toHaveLength(2)
+    await expect(await canvas.findAllByText('Receipt #6')).toHaveLength(2)
     await expect(canvas.getByText('Payment void')).toBeInTheDocument()
     await expect(canvas.getByText('Deposited to the wrong invoice')).toBeInTheDocument()
     // The void withdraws the credit, so the balance is still 60 due (the
@@ -191,8 +195,36 @@ export const VoidedPayment: Story = {
 
     // Payment rows open their invoice too, not just invoice rows - every
     // ledger row has an invoiceId, so the click overlay covers all of them.
-    await userEvent.click(canvas.getByRole('button', { name: /open payment #5/i }))
+    await userEvent.click(canvas.getByRole('button', { name: /open receipt #5/i }))
     await expect(args.onSelect).toHaveBeenCalledWith('10')
+  },
+}
+
+// Narrower than the columns need: the list scrolls sideways, and no cell's
+// text runs into the next column.
+export const NarrowContainer: Story = {
+  args: {
+    getInvoicesFn: fn(async () => [{ ...openInvoice, invoiceNumber: 12345 }]),
+    getPaymentsFn: fn(async () => [payment, voidedPayment]),
+  },
+  decorators: [
+    (Story) => (
+      <div className="w-[40rem]">
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const row = (await canvas.findByText('Invoice #12345')).parentElement!
+    const list = row.parentElement!
+
+    await expect(list.clientWidth).toBeLessThan(640)
+    await expect(list.scrollWidth).toBeGreaterThan(list.clientWidth)
+    const overflowing = [...list.querySelectorAll<HTMLElement>(':scope > div > span')]
+      .filter((cell) => cell.scrollWidth > cell.clientWidth)
+      .map((cell) => cell.textContent)
+    await expect(overflowing).toEqual([])
   },
 }
 

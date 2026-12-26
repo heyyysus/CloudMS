@@ -2,7 +2,8 @@
 // payments. Pure and separately testable - the component only renders what
 // this returns. All arithmetic is integer cents via lib/money's toCents;
 // format only at render.
-import type { Invoice, InvoicePayment } from '@/api/invoices'
+import type { Invoice } from '@/api/invoices'
+import type { PolicyPayment } from '@/api/payments'
 import { toCents } from './money'
 import { INVOICE_ITEM_TYPE_LABEL, PAYMENT_METHOD_LABEL } from './invoice-options'
 
@@ -40,6 +41,12 @@ function invoiceDescription(invoice: Invoice): string {
   return labels.length > 0 ? labels.join(', ') : 'Invoice'
 }
 
+// The per-org number a person can read back, matching what the invoice dialog
+// calls the same payment. Never the row id: it is 22 opaque characters.
+function paymentReference(payment: PolicyPayment): string {
+  return payment.receipt ? `Receipt #${payment.receipt.receiptNumber}` : 'Payment'
+}
+
 interface SortableRow {
   at: string
   id: string
@@ -51,7 +58,7 @@ interface SortableRow {
 // isVoid: true) plus a second `*_void` row at voidedAt describing the
 // correction, keeping both visible for the audit trail without either
 // affecting the balance.
-export function buildPolicyLedger(invoices: Invoice[], payments: InvoicePayment[]): LedgerRow[] {
+export function buildPolicyLedger(invoices: Invoice[], payments: PolicyPayment[]): LedgerRow[] {
   const sortable: SortableRow[] = []
 
   for (const invoice of invoices) {
@@ -103,7 +110,7 @@ export function buildPolicyLedger(invoices: Invoice[], payments: InvoicePayment[
         key,
         at: payment.createdAt,
         kind: 'payment',
-        reference: `Payment #${payment.id}`,
+        reference: paymentReference(payment),
         description: `${PAYMENT_METHOD_LABEL[payment.method]} payment`,
         chargeCents: 0,
         creditCents: isVoid ? 0 : toCents(payment.amountApplied),
@@ -120,7 +127,7 @@ export function buildPolicyLedger(invoices: Invoice[], payments: InvoicePayment[
           key: `${key}-void`,
           at: payment.voidedAt,
           kind: 'payment_void',
-          reference: `Payment #${payment.id}`,
+          reference: paymentReference(payment),
           description: 'Payment voided',
           chargeCents: 0,
           creditCents: 0,
